@@ -1,5 +1,5 @@
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, extname, join, parse, sep } from "node:path";
+import { dirname, extname, join, parse, relative, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
 import clipWindows from "./helpers/clipWindows.ts";
@@ -185,8 +185,10 @@ async function processFiles(
     for await (const part of segments(file, plan)) {
       const { path, entry } = await destination(++index);
       if (checkOnly) continue;
-      if (entry) kept++;
-      else await writePart(path, part.write);
+      if (entry) {
+        kept++;
+        if (log) console.log(`Skipped ${relative(root, path)} — output file already exists`);
+      } else await writePart(path, part.write);
       results.push({
         source: file.source,
         path,
@@ -304,9 +306,9 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
  * Set `skip` to keep existing output files instead of throwing (default false).
- * @param options.verbose Log source files, transcription status, provider requests,
- * cache hits and output files created or skipped. Defaults to `false`. Logs include filenames
- * but omit transcript text and provider credentials.
+ * @param options.verbose Log source files, transcription sections, model, timing,
+ * usage, cache hits and output counts. Skipped files are listed by name with
+ * the reason. Logs omit transcript text and credentials. Defaults to `false`.
  * @param options.transcription Set to `true` to use environment settings or pass
  * a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
  * `project`, `location`, `credentials`). Use `ollama` to set a custom host and

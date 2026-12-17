@@ -4,6 +4,8 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 import { splitMedia } from "../../src/index.ts";
 
+const numericValue: unknown = expect.any(Number);
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -108,17 +110,32 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(log).toHaveBeenLastCalledWith("long.wav — Section 2 of 2 — Transcription failed");
   log.mockClear();
   const rows = await splitMedia("long.wav", "audio", options);
-  expect(log.mock.calls.slice(0, 8)).toEqual([
+  const details = {
+    model: "test-model",
+    durationSeconds: 602.5,
+    durationMs: numericValue,
+    segmentCount: 2,
+  };
+  expect(log.mock.calls.slice(0, 9)).toEqual([
     ["Found 1 source file."],
     ["Transcription enabled (Ollama)."],
     ["long.wav — Preparing audio"],
-    ["long.wav — Section 1 of 2 — Transcript loaded from cache"],
+    [
+      "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 5s overlap. Up to 2 transcription requests.",
+    ],
+    [
+      "long.wav — Section 1 of 2 — Transcript loaded from cache",
+      { ...details, fromCache: true, cacheDurationMs: numericValue },
+    ],
     ["long.wav — Section 2 of 2 — Transcribing with Ollama"],
-    ["long.wav — Section 2 of 2 — Transcribed"],
+    [
+      "long.wav — Section 2 of 2 — Transcribed",
+      { ...details, fromCache: false, cacheDurationMs: null },
+    ],
     ["Transcription complete. 1 Ollama request, 1 cache hit."],
     ["[File 1 of 1] long.wav — Splitting"],
   ]);
-  expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing|test-model/);
+  expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing/);
   expect(lengths).toEqual([602.5, 602.5, 602.5]);
   expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "Opening." });
   const shared = rows.filter((row) => row.transcript?.includes("Shared."));
@@ -183,7 +200,15 @@ test("distinguishes one transcription request from five video clips and a text f
   const words = [{ word: "Private.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "Private.", words } }];
   const fetch = vi.fn(async () =>
-    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+    Response.json({
+      candidates: [{ finishReason: "STOP", content: { parts } }],
+      usageMetadata: {
+        promptTokensDetails: [{ modality: "AUDIO", tokenCount: 3025 }],
+        promptTokenCount: 3025,
+        candidatesTokenCount: 2,
+        totalTokenCount: 3027,
+      },
+    }),
   );
   vi.stubGlobal("fetch", fetch);
   await copyFile("test/data/media/blue.mp4", "interview.mp4");
@@ -203,7 +228,20 @@ test("distinguishes one transcription request from five video clips and a text f
     ["Transcription enabled (Gemini)."],
     ["interview.mp4 — Preparing audio"],
     ["interview.mp4 — Section 1 of 1 — Transcribing with Gemini"],
-    ["interview.mp4 — Section 1 of 1 — Transcribed"],
+    [
+      "interview.mp4 — Section 1 of 1 — Transcribed",
+      {
+        model: "gemini-transcribe-1",
+        fromCache: false,
+        cacheDurationMs: null,
+        durationMs: numericValue,
+        promptTokenCount: 3025,
+        outputTokenCount: 2,
+        totalTokens: 3027,
+        estimatedCost: numericValue,
+        wordCount: 1,
+      },
+    ],
     ["Transcription complete. 1 Gemini request, 0 cache hits."],
     ["[File 1 of 2] interview.mp4 — Splitting"],
     ["[File 1 of 2] interview.mp4 — 5 clips created, 0 skipped"],

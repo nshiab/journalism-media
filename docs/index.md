@@ -53,12 +53,19 @@ const parts = await splitMedia("data/raw", "data/parts", { verbose: true });
 ```
 
 By default, `splitMedia()` runs quietly. Set `verbose: true` to follow
-transcription and splitting. The transcription summary counts provider
-requests and cache hits separately. Each section is labeled with its source
-filename. The log omits transcript text and credentials.
+transcription and splitting. For audio over 15 minutes, the log shows the
+duration, number of temporary sections and maximum number of transcription
+requests. The summary counts actual requests and cache hits separately.
+
+Each completed section shows the filename, model, request time and cache status.
+Gemini includes a word count, token usage and estimated cost when available.
+Ollama includes a segment count and audio duration. On a cache hit, `durationMs`
+is the original request time and `cacheDurationMs` is the time spent reading
+the cache. Logs omit transcript text and credentials.
 
 During splitting, `[File 1 of 2]` identifies the first of two source files.
 A single transcription request can supply the text for several output clips.
+With `skip: true`, the log names each output skipped because it already exists.
 The final summary counts output files created and skipped.
 
 ## Customize the split
@@ -104,7 +111,7 @@ then defaults to Gemini.
 
 For audio over 15 minutes, the library transcribes overlapping sections of
 roughly ten minutes. For example, a 20-minute interview uses
-two requests covering 0–602.5 and 597.5–1200 seconds. The library matches
+two sections covering 0–602.5 and 597.5–1200 seconds. The library matches
 speech in the shared five seconds and restores timestamps relative to the
 original recording. Temporary audio files are removed after each request.
 Journalism AI caches transcripts in `.journalism-cache` unless you set

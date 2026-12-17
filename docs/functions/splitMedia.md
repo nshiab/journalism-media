@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:328](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L328)
+Defined in: [splitMedia.ts:330](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L330)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -114,9 +114,9 @@ new requests and waits for active requests to settle before cleanup.
 
 `boolean`
 
-Log source files, transcription status, provider requests,
-cache hits and output files created or skipped. Defaults to `false`. Logs include filenames
-but omit transcript text and provider credentials.
+Log source files, transcription sections, model, timing,
+usage, cache hits and output counts. Skipped files are listed by name with
+the reason. Logs omit transcript text and credentials. Defaults to `false`.
 
 #### video?
 

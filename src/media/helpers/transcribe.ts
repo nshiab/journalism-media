@@ -125,9 +125,14 @@ export default async function transcribe(
         .sort((a, b) => a.start - b.start);
       if (verbose) {
         if (result.fromCache) cacheHits++;
-        console.log(
-          `${label} — ${result.fromCache ? "Transcript loaded from cache" : "Transcribed"}`,
-        );
+        const status = `${label} — ${result.fromCache ? "Transcript loaded from cache" : "Transcribed"}`;
+        if ("segments" in result) {
+          const { text: _text, segments, ...details } = result;
+          console.log(status, { ...details, segmentCount: segments.length });
+        } else {
+          const { text: _text, words, ...details } = result;
+          console.log(status, { ...details, wordCount: words.length });
+        }
       }
     } catch (cause) {
       if (verbose) console.log(`${label} — Transcription failed`);
@@ -168,6 +173,7 @@ export default async function transcribe(
         input,
         source,
         directory.path,
+        verbose ? file.name : undefined,
       )) {
         if (failure) break recordings;
         const section: Section = { start, end, units: [] };

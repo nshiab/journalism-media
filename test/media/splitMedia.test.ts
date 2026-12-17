@@ -256,6 +256,11 @@ test("verbose reports file and part counts once without exposing contents or cha
     log.mockClear();
     await rm(parts[0].path);
     expect(await splitMedia("archive", "output", { ...options, skip: true })).toEqual(parts);
+    expect(log.mock.calls.filter(([message]) => String(message).startsWith("Skipped "))).toEqual([
+      [`Skipped ${join("may", "notes-002.txt")} — output file already exists`],
+      ["Skipped report-001.md — output file already exists"],
+      ["Skipped report-002.md — output file already exists"],
+    ]);
     expect(log).toHaveBeenLastCalledWith(
       expect.stringContaining("1 output file created, 3 skipped."),
     );
