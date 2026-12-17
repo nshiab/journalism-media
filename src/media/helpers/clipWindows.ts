@@ -1,3 +1,4 @@
+import { segmentText } from "./segmentText.ts";
 import type { TimedText } from "./transcribe.ts";
 
 type Timing = { seconds: number; overlap: number; tolerance?: number };
@@ -36,19 +37,30 @@ export default function* clipWindows(
   const tolerance = speech?.length ? Math.min(timing.tolerance ?? 5, step / 2) : 0;
   let index = 0;
   let start = first;
-  while (start < last) {
+  for (let clip = 0; start < last; clip++) {
     if (speech) {
-      while (index < speech.length && speech[index].end <= start) index++;
+      while (index < speech.length && speech[index].end < start) index++;
     }
-    const target = start + seconds;
+    // Anchor fixed cuts to the recording so fractional steps don't accumulate drift.
+    const target = tolerance ? start + seconds : first + seconds + clip * step;
     let end = Math.min(last, target);
-    if (last - target <= Math.max(padding, tolerance)) end = last;
+    // A sub-nanosecond rounding remainder cannot form a separate media clip.
+    if (last - target <= Math.max(padding, tolerance, 1e-9)) end = last;
     else if (speech && tolerance) end = chooseEnd(speech, index, target, tolerance);
 
     const words: string[] = [];
     if (speech) {
-      for (let i = index; i < speech.length && speech[i].start < end; i++) {
-        if (speech[i].end > start) words.push(speech[i].text.trim());
+      for (let i = index; i < speech.length && speech[i].start <= end; i++) {
+        const unit = speech[i];
+        // Point timestamps use [start, end), except the final clip includes its endpoint.
+        const included =
+          unit.start === unit.end
+            ? unit.start >= start && (unit.start < end || end === last)
+            : unit.end > start && unit.start < end;
+        if (included) {
+          const text = unit.segment ? segmentText(unit, start, end) : unit.text.trim();
+          if (text) words.push(text);
+        }
       }
     }
     yield { start, end, duration: end - start, transcript: words.join(" ").trim() || null };

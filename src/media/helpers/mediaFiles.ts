@@ -86,6 +86,12 @@ export default async function mediaFiles(source: string | string[], output: stri
     }
   }
   if (!files.size) throw new Error("No supported media files found.");
+  // Each source owns a folder. Another source cannot put its outputs inside it.
+  for (const name of names) {
+    for (let parent = dirname(name); parent !== "."; parent = dirname(parent)) {
+      if (names.has(parent)) throw new Error(`Conflicting output paths for ${parent} and ${name}.`);
+    }
+  }
   return {
     destination,
     files: [...files.values()].sort((a, b) => a.source.localeCompare(b.source)),

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaFile } from "./mediaFiles.ts";
 import { z } from "zod";
+import { trimSharedPhrase } from "./segmentText.ts";
 import transcriptionAudio from "./transcriptionAudio.ts";
 
 const providerName = z.enum(["gemini", "ollama"]);
@@ -41,7 +42,7 @@ export const transcriptionMetrics = z.object({
 
 type Metrics = z.output<typeof transcriptionMetrics>;
 type Options = z.output<typeof transcriptionOptions>;
-export type TimedText = { start: number; end: number; text: string };
+export type TimedText = { start: number; end: number; text: string; segment?: boolean };
 export type Transcript = {
   units: (TimedText & { section: number; speaker?: string | null })[];
   sections: number;
@@ -83,19 +84,38 @@ function joinWindow(
   start: number,
   previousEnd: number,
 ) {
+  const last = timeline.at(-1);
+  const first = next[0];
+  if (last?.segment && first?.segment && last.end > start && first.start < previousEnd) {
+    const remaining = trimSharedPhrase(last, first);
+    if (remaining !== undefined) {
+      if (remaining) {
+        first.text = remaining;
+        first.start = Math.min(first.end, last.end);
+      } else next.shift();
+      for (const unit of next) timeline.push(unit);
+      return;
+    }
+  }
+
   const middle = (start + previousEnd) / 2;
   const center = (unit: TimedText) => (unit.start + unit.end) / 2;
   let split = timeline.length;
   while (split && center(timeline[split - 1]) >= middle) split--;
   let resume = 0;
   while (resume < next.length && center(next[resume]) < middle) resume++;
+  const normalize = (text: string) =>
+    text
+      .trim()
+      .toLowerCase()
+      .replace(/\p{P}+/gu, "");
   let distance = Infinity;
   for (let i = timeline.length - 1; i >= 0 && timeline[i].end >= start; i--) {
     const left = timeline[i];
     for (let j = 0; j < next.length && next[j].start <= previousEnd; j++) {
       const right = next[j];
       const delta = Math.abs(center(left) - center(right));
-      if (delta > 0.5 || left.text.trim() !== right.text.trim()) continue;
+      if (delta > 0.5 || normalize(left.text) !== normalize(right.text)) continue;
       const score = Math.abs(center(left) - middle) + delta;
       if (score < distance) {
         distance = score;
@@ -149,6 +169,15 @@ export default async function transcribe(
         provider === "ollama"
           ? await ai.transcribeOllama(path, requestOptions)
           : await ai.transcribeGemini(path, { ...requestOptions, diarization });
+      if ("segments" in result) {
+        const expected = section.end - section.start;
+        // Allow for rounding to whole seconds, but reject a shortened recording.
+        if (expected - result.durationSeconds > 1) {
+          throw new Error(
+            `Incomplete Ollama transcription. Reported ${result.durationSeconds}s of ${expected}s. Retry with transcription.cache set to false.`,
+          );
+        }
+      }
       // Each source keeps independent totals even when requests finish out of order.
       for (const totals of [usage, metrics]) {
         if (!totals) continue;
@@ -166,6 +195,7 @@ export default async function transcribe(
       section.units = units
         .map((unit) => ({
           ...unit,
+          segment: "segments" in result,
           section: section.index,
           start: unit.start + section.start,
           end: unit.end + section.start,

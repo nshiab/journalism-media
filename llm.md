@@ -59,7 +59,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:378](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L378)
+Defined in: [splitMedia.ts:419](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L419)
 
 Splits local video, audio, PDFs and text into numbered files and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -77,8 +77,10 @@ To transcribe recordings, install `@nshiab/journalism-ai` and set
 from MP4, MP3 or WAV files. Ollama accepts WAV files only.
 
 Transcription adjusts cuts to favor sentence endings, pauses, then word or
-segment endings. Overlapping clips can share text. Each transcribed recording gets one
-`transcription.txt` with timestamps from the original recording.
+segment endings. Overlapping clips can share text. When a cut falls inside
+an Ollama segment, clip text assumes the words are evenly spaced.
+Each transcribed recording gets one `transcription.txt` with timestamps
+from the original recording.
 Audio over 15 minutes is transcribed in roughly ten-minute sections with
 five seconds of overlap. With diarization enabled, speaker labels restart
 in each section. Check quotes and speaker identities against the recording.
@@ -289,10 +291,10 @@ console.table(parts);
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
 
-// Set AI_TRANSCRIPTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
+// Set AI_TRANSCRIPTION_MODEL and AI_PROJECT for Vertex AI.
 const metrics = {};
 const clips = await splitMedia("interview.mp4", "clips", {
-  transcription: { provider: "gemini", vertex: true, concurrency: 3 },
+  transcription: { provider: "gemini", vertex: true, location: "us", concurrency: 3 },
   metrics,
 });
 console.table(clips);

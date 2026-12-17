@@ -97,10 +97,10 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
       lengths.length === 1
         ? [
             { text: "Opening.", start: 29, end: 32 },
-            { text: "Shared.", start: 599.6, end: 600.2 },
+            { text: "Shared.", start: 599.9, end: 600.3 },
           ]
         : [
-            { text: "Shared.", start: 2.3, end: 2.9 },
+            { text: "shared", start: 2.2, end: 2.6 },
             { text: "Closing.", start: 595, end: 596 },
           ];
     const text = segments.map((s) => s.text).join(" ");
@@ -158,8 +158,8 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(shared.length).toBeGreaterThan(0);
   for (const row of shared) {
     expect(row.transcription).toBe("Shared.");
-    expect(row.start).toBeLessThanOrEqual(599.6);
-    expect(row.end).toBeGreaterThanOrEqual(600.2);
+    expect(row.start).toBeLessThanOrEqual(599.9);
+    expect(row.end).toBeGreaterThanOrEqual(600.3);
   }
   expect(rows.at(-1)).toMatchObject({ end: 1200, transcription: "Closing." });
   log.mockClear();
@@ -501,4 +501,57 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
   expect(plain).not.toContain("Speaker");
   expect(plain).toContain("--- Section 6 of 6 ---");
   expect(plain).toContain("[00:50:00]");
+});
+
+test("keeps both sides of a shared phrase across long Ollama segments", async () => {
+  await longRecording(1200);
+  const windows = [
+    { text: "Today we heard details. One two three four", start: 590, end: 602.5 },
+    { text: "ONE, two three four—then more news.", start: 0, end: 12.5 },
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const segment = windows.shift();
+    return Response.json({
+      task: "transcribe",
+      duration: 602.5,
+      text: segment?.text,
+      segments: [segment],
+    });
+  });
+  const rows = await splitMedia("long.wav", "output", {
+    audio: { overlap: 0, tolerance: 0 },
+    transcription: { provider: "ollama", model: "test", cache: false },
+  });
+  const txt = await readFile("output/long.wav/transcription.txt", "utf8");
+  expect(txt).toContain("Today we heard details. One two three four");
+  expect(txt).toContain("then more news.");
+  expect(txt.match(/one/gi)).toHaveLength(1);
+  expect(
+    rows
+      .map((row) => row.transcription)
+      .filter(Boolean)
+      .join(" "),
+  ).toBe("Today we heard details. One two three four then more news.");
+});
+
+test("rejects an Ollama response reporting only a fraction of the audio", async () => {
+  await longRecording(123);
+  const segment = { text: "Hello.", start: 0, end: 1 };
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      task: "transcribe",
+      duration: 30,
+      text: segment.text,
+      segments: [segment],
+    }),
+  );
+  const metrics = { totalErrors: 0 };
+  await expect(
+    splitMedia("long.wav", "short-response", {
+      transcription: { provider: "ollama", model: "test", cache: false },
+      metrics,
+    }),
+  ).rejects.toThrow(/Incomplete Ollama transcription.*30s of 123s/);
+  expect(metrics.totalErrors).toBe(1);
+  expect(await readdir("short-response")).toEqual([]);
 });

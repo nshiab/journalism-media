@@ -295,3 +295,83 @@ test("a failed rebuild preserves existing parts and unsafe output paths still fa
   await expect(splitMedia("draft.txt", "drafts")).rejects.toThrow(/Unsafe output/);
   expect(await readFile(part.path, "utf8")).toBe("Original");
 });
+
+test("rejects nested source output folders before writing either source", async () => {
+  await writeFile("article.txt", "First");
+  await mkdir("nested-source/article.txt", { recursive: true });
+  await writeFile("nested-source/article.txt/article-001.txt", "Second");
+  for (const sources of [
+    ["article.txt", "nested-source"],
+    ["nested-source", "article.txt"],
+  ]) {
+    await expect(splitMedia(sources, "nested-output")).rejects.toThrow(/Conflicting output/);
+    await expect(access("nested-output")).rejects.toThrow();
+  }
+});
+
+test("a repair never removes a handwritten transcript or silently replaces it", async () => {
+  await writeFile("manual.wav", wav(1));
+  const [row] = await splitMedia("manual.wav", "manual");
+  const path = "manual/manual.wav/transcription.txt";
+  await writeFile(path, "Handwritten notes");
+  await rm(row.path);
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  try {
+    await expect(
+      splitMedia("manual.wav", "manual", { transcription: { provider: "ollama", model: "test" } }),
+    ).rejects.toThrow(/transcription\.txt/);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+  await splitMedia("manual.wav", "manual");
+  expect(await readFile(path, "utf8")).toBe("Handwritten notes");
+  await rm("manual/manual.wav/metadata.json");
+  await splitMedia("manual.wav", "manual");
+  expect(await readFile(path, "utf8")).toBe("Handwritten notes");
+});
+
+test("rejects empty recording metadata, invalid times, page ranges and word counts", async () => {
+  await writeFile("invalid.wav", wav(1));
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  await writeFile("invalid.pdf", await pdf.save());
+  await writeFile("invalid.md", "One");
+  for (const source of ["invalid.wav", "invalid.pdf", "invalid.md"]) {
+    const [row] = await splitMedia(source, "invalid");
+    const path = join("invalid", source, "metadata.json");
+    const invalid =
+      row.type === "audio"
+        ? [[], [{ ...row, duration: 0 }], [{ ...row, end: null }], [{ ...row, duration: 2 }]]
+        : row.type === "pdf"
+          ? [[{ ...row, pageStart: 2 }], [{ ...row, pageEnd: null }]]
+          : [[{ ...row, words: 0 }], [{ ...row, start: 1 }]];
+    for (const rows of invalid) {
+      await writeFile(path, JSON.stringify(rows));
+      await expect(splitMedia(source, "invalid")).rejects.toThrow();
+    }
+  }
+});
+
+test("failed preflight does not count restored usage twice on retry", async () => {
+  const sources = ["cost-a.txt", "cost-b.txt"];
+  for (const source of sources) await writeFile(source, "Saved");
+  await splitMedia(sources, "cost");
+  const saved = { totalInputTokens: 2, totalOutputTokens: 3, totalCost: 5, totalDurationMs: 7 };
+  await writeFile("cost/cost-a.txt/metrics.json", JSON.stringify(saved));
+  await writeFile("cost/cost-b.txt/metrics.json", "bad json");
+  const metrics = { totalCost: 1 };
+  await expect(splitMedia(sources, "cost", { metrics })).rejects.toThrow();
+  expect(metrics.totalCost).toBe(1);
+  await writeFile("cost/cost-b.txt/metrics.json", "{}");
+  await splitMedia(sources, "cost", { metrics });
+  expect(metrics).toMatchObject({ ...saved, totalCost: 6 });
+});
+
+test("fractional cuts do not write an extra empty WAV file", async () => {
+  await writeFile("short.wav", wav(1));
+  const rows = await splitMedia("short.wav", "tenths", { audio: { seconds: 0.1, overlap: 0 } });
+  expect(rows).toHaveLength(10);
+  expect(rows.at(-1)?.end).toBe(1);
+  for (const row of rows) expect((await readFile(row.path)).length).toBeGreaterThan(44);
+});

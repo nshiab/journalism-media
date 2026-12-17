@@ -56,3 +56,39 @@ test("large tolerances and overlapping clips always advance and include the end"
     expect(clips[i].start).toBe(clips[i - 1].end - 2);
   }
 });
+
+test("fractional timing reaches the exact end without an empty extra clip", () => {
+  const clips = [...clipWindows(0, 123, { seconds: 12.3, overlap: 0 })];
+  expect(clips).toHaveLength(10);
+  expect(clips.at(-1)?.end).toBe(123);
+  expect([...clipWindows(0, 123.001, { seconds: 12.3, overlap: 0 })]).toHaveLength(11);
+});
+
+test("point timestamps belong to the clip starting at a cut, including the final endpoint", () => {
+  const clips = [
+    ...clipWindows(0, 60, { seconds: 30, overlap: 0, tolerance: 0 }, [
+      { text: "Opening", start: 0, end: 0 },
+      { text: "Before", start: 29, end: 30 },
+      { text: "Cut", start: 30, end: 30 },
+      { text: "After", start: 30, end: 31 },
+      { text: "Closing", start: 60, end: 60 },
+    ]),
+  ];
+  expect(clips.map(({ transcript }) => transcript)).toEqual([
+    "Opening Before",
+    "Cut After Closing",
+  ]);
+});
+
+test("estimates the words in each partial Ollama segment and preserves punctuation", () => {
+  const text = "One two three four five six. Seven eight nine ten eleven twelve!";
+  const speech = [{ start: 0, end: 60, text, segment: true }];
+  const clips = [...clipWindows(0, 60, { ...timing, tolerance: 0 }, speech)];
+  expect(clips.map((clip) => clip.transcript)).toEqual([
+    "One two three four five six.",
+    "six. Seven eight nine ten eleven",
+    "eleven twelve!",
+  ]);
+  const separate = [...clipWindows(0, 60, { seconds: 30, overlap: 0 }, speech)];
+  expect(separate.map((clip) => clip.transcript).join(" ")).toBe(text);
+});

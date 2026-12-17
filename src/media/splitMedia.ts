@@ -65,12 +65,12 @@ const metadata = z.array(
     path: z.string(),
     type: z.enum(["audio", "video", "text", "pdf"]),
     index: z.int().positive(),
-    start: z.number().nullable(),
-    end: z.number().nullable(),
-    duration: z.number().nullable(),
-    pageStart: z.int().nullable(),
-    pageEnd: z.int().nullable(),
-    words: z.int().nullable(),
+    start: z.number().nonnegative().nullable(),
+    end: z.number().positive().nullable(),
+    duration: z.number().positive().nullable(),
+    pageStart: z.int().positive().nullable(),
+    pageEnd: z.int().positive().nullable(),
+    words: z.int().positive().nullable(),
     transcription: z.string().nullable().optional(),
   }),
 );
@@ -182,7 +182,26 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
   return directory;
 }
 
-async function restore(file: MediaFile, directory: string) {
+function validPart(row: Rows[number]) {
+  const { start, end, duration, pageStart, pageEnd, words } = row;
+  if (row.type === "audio" || row.type === "video") {
+    return (
+      start !== null &&
+      end !== null &&
+      duration === end - start &&
+      pageStart === null &&
+      pageEnd === null &&
+      words === null
+    );
+  }
+  if (start !== null || end !== null || duration !== null || row.transcription != null)
+    return false;
+  if (row.type === "pdf")
+    return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
+  return pageStart === null && pageEnd === null && words !== null;
+}
+
+async function restore(file: MediaFile, directory: string, transcribing: boolean) {
   const outputs = new Set<string>();
   const recording = file.type === "audio" || file.type === "video";
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -199,25 +218,45 @@ async function restore(file: MediaFile, directory: string) {
     if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
     outputs.add(name);
   }
-  const path = join(directory, "metadata.json");
-  if (!outputs.has("metadata.json")) return { outputs, missing: "metadata.json" };
-  const rows = metadata.parse(JSON.parse(await readFile(path, "utf8")));
+  // A transcript may be handwritten. Never remove it as a stale part.
+  const hasTranscript = outputs.delete("transcription.txt");
+  function repair(missing: string, generatedTranscript: boolean) {
+    if (hasTranscript && transcribing && !generatedTranscript) {
+      throw new Error(
+        `Cannot overwrite ${join(directory, "transcription.txt")}. Use a fresh output directory.`,
+      );
+    }
+    return { outputs, missing };
+  }
+  if (!outputs.has("metadata.json")) {
+    // Without metadata, saved request or cache usage can identify a prior transcription.
+    if (hasTranscript && transcribing && outputs.has("metrics.json")) {
+      const usage = transcriptionMetrics.parse(
+        JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
+      );
+      return repair("metadata.json", usage.totalRequests > 0 || usage.totalCacheHits > 0);
+    }
+    return repair("metadata.json", false);
+  }
+  const rows = metadata.parse(JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")));
+  if (recording && !rows.length) throw new Error(`Empty recording metadata for ${file.name}.`);
   for (const [i, row] of rows.entries()) {
     const expected = join(directory, partName(file, i + 1));
     if (
       row.source !== file.source ||
       row.path !== expected ||
       row.index !== i + 1 ||
-      row.type !== file.type
+      row.type !== file.type ||
+      !validPart(row)
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
+  const speech = rows.some((row) => row.transcription != null);
   for (const row of rows) {
     const name = partName(file, row.index);
-    if (!outputs.has(name)) return { outputs, missing: name };
+    if (!outputs.has(name)) return repair(name, speech);
   }
-  if (rows.some((row) => row.transcription != null) && !outputs.has("transcription.txt"))
-    return { outputs, missing: "transcription.txt" };
+  if (speech && !hasTranscript) return repair("transcription.txt", true);
   return { rows, hasMetrics: outputs.has("metrics.json") };
 }
 
@@ -289,8 +328,10 @@ async function writeSource(
  * from MP4, MP3 or WAV files. Ollama accepts WAV files only.
  *
  * Transcription adjusts cuts to favor sentence endings, pauses, then word or
- * segment endings. Overlapping clips can share text. Each transcribed recording gets one
- * `transcription.txt` with timestamps from the original recording.
+ * segment endings. Overlapping clips can share text. When a cut falls inside
+ * an Ollama segment, clip text assumes the words are evenly spaced.
+ * Each transcribed recording gets one `transcription.txt` with timestamps
+ * from the original recording.
  * Audio over 15 minutes is transcribed in roughly ten-minute sections with
  * five seconds of overlap. With diarization enabled, speaker labels restart
  * in each section. Check quotes and speaker identities against the recording.
@@ -312,10 +353,10 @@ async function writeSource(
  * ```ts
  * import { splitMedia } from "@nshiab/journalism-media";
  *
- * // Set AI_TRANSCRIPTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
+ * // Set AI_TRANSCRIPTION_MODEL and AI_PROJECT for Vertex AI.
  * const metrics = {};
  * const clips = await splitMedia("interview.mp4", "clips", {
- *   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
+ *   transcription: { provider: "gemini", vertex: true, location: "us", concurrency: 3 },
  *   metrics,
  * });
  * console.table(clips);
@@ -448,6 +489,7 @@ export default async function splitMedia(
   if (config.verbose)
     console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
   const restored = new Map<string, Rows>();
+  const restoredUsage = transcriptionMetrics.parse({});
   const repairs = new Map<string, Set<string>>();
   const transcripts = new Map<string, Transcript>();
   const created = await mkdir(destination, { recursive: true });
@@ -460,20 +502,21 @@ export default async function splitMedia(
         throw new Error(
           `Output directory ${directory} already exists. Set skip: true to load saved parts or choose another output directory.`,
         );
-      const { rows, outputs, missing, hasMetrics } = await restore(file, directory);
-      if (!rows) {
-        repairs.set(file.source, outputs);
-        if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${missing}.`);
+      const saved = await restore(file, directory, Boolean(config.transcription));
+      if ("missing" in saved) {
+        repairs.set(file.source, saved.outputs);
+        if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${saved.missing}.`);
         continue;
       }
+      const { rows, hasMetrics } = saved;
       if (config.metrics && hasMetrics) {
         const usage = transcriptionMetrics.parse(
           JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
         );
-        config.metrics.totalInputTokens += usage.totalInputTokens;
-        config.metrics.totalOutputTokens += usage.totalOutputTokens;
-        config.metrics.totalCost += usage.totalCost;
-        config.metrics.totalDurationMs += usage.totalDurationMs;
+        restoredUsage.totalInputTokens += usage.totalInputTokens;
+        restoredUsage.totalOutputTokens += usage.totalOutputTokens;
+        restoredUsage.totalCost += usage.totalCost;
+        restoredUsage.totalDurationMs += usage.totalDurationMs;
       } else if (config.metrics && config.verbose) {
         console.log(`${file.name} — Missing metrics.json. Original usage is unavailable.`);
       }
@@ -536,6 +579,13 @@ export default async function splitMedia(
     console.log(
       `Finished in ${seconds}s. ${count} output file${count === 1 ? "" : "s"} created, ${skipped} skipped.`,
     );
+  }
+  // A failed batch can be retried without counting saved usage a second time.
+  if (config.metrics) {
+    config.metrics.totalInputTokens += restoredUsage.totalInputTokens;
+    config.metrics.totalOutputTokens += restoredUsage.totalOutputTokens;
+    config.metrics.totalCost += restoredUsage.totalCost;
+    config.metrics.totalDurationMs += restoredUsage.totalDurationMs;
   }
   return results;
 }
