@@ -8,41 +8,29 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:388](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L388)
+Defined in: [splitMedia.ts:378](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L378)
 
-Split local video, audio, PDFs and UTF-8 text into files for later processing.
-Each source gets a folder named after the file including its extension.
-Subdirectories are preserved. The folder contains numbered parts and a
-`metadata.json` array with the rows returned for that source. A separate
-`metrics.json` records usage for that source, even when `metrics` is omitted. By default,
-complete folders are restored before transcription or splitting. Missing
-metadata, a numbered part or a transcript for saved speech triggers a full
-rebuild of that source using the current settings. Unrelated files are kept.
-Use a fresh output directory if inputs or settings change.
+Splits local video, audio, PDFs and text into numbered files and returns one row per part.
+For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
+`parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
 
-Text segments have leading and trailing whitespace removed. Internal spacing
-and line breaks are preserved. Blank text files produce no parts.
+Each folder includes `metadata.json` with the returned rows and `metrics.json`
+with the source's transcription totals. Completed folders are reused by default.
+Choose a new output folder when changing files or settings.
 
-MP4 and MP3 clips copy encoded data, so playback can extend beyond the
-requested window to accommodate keyframes or audio packets. Only primary
-video and audio tracks are included. WAV clips use PCM audio.
+MP4 and MP3 playback can extend beyond the requested times to include complete
+frames or audio packets. Only the primary video and audio tracks are kept.
 
-Install `@nshiab/journalism-ai` to enable transcription. With `transcription: true`,
-set `AI_TRANSCRIPTION_MODEL` and optionally `AI_TRANSCRIPTION_PROVIDER`
-(defaults to `AI_PROVIDER`, then Gemini). Gemini receives audio from MP4,
-MP3 or WAV. Ollama accepts WAV only. Transcription is off by default.
+To transcribe recordings, install `@nshiab/journalism-ai` and set
+`AI_TRANSCRIPTION_MODEL` or pass `transcription.model`. Gemini receives audio
+from MP4, MP3 or WAV files. Ollama accepts WAV files only.
+
+Transcription adjusts cuts to favor sentence endings, pauses, then word or
+segment endings. Overlapping clips can share text. Each transcribed recording gets one
+`transcription.txt` with timestamps from the original recording.
 Audio over 15 minutes is transcribed in roughly ten-minute sections with
-five seconds of overlap. Timestamps are mapped back to the original file.
-Transcript timing and matches at joins are approximate. Check quotes against
-the source. A failed transcription stops processing.
-
-With transcription, clip ends favor sentence endings, pauses, then word
-or segment endings within the tolerance. Overlapping clips can repeat text.
-Clips without timed speech are still written. Each transcribed recording
-gets one `transcription.txt` with timestamps relative to the original recording.
-Gemini requests speaker labels by default. For multiple sections, each
-heading warns that speaker numbers identify voices only within that section.
-Labels and timestamps stay out of the plain text returned for each clip.
+five seconds of overlap. With diarization enabled, speaker labels restart
+in each section. Check quotes and speaker identities against the recording.
 
 ## Parameters
 
@@ -50,191 +38,222 @@ Labels and timestamps stay out of the plain text returned for each clip.
 
 `string` \| `string`[]
 
-File, folder (recursive), glob (`*` or `**`), or array of paths.
-Folders and globs select MP4, MP3, WAV, PDF, TXT and MD files.
+File, folder, glob or array of paths. Folders are searched
+recursively. Folders and globs select MP4, MP3, WAV, PDF, UTF-8 TXT and MD files.
 
 ### output
 
 `string`
 
-Directory for numbered parts. Cannot contain the source.
+Destination folder. It cannot contain the source.
 
 ### options?
-
-Split settings. Audio and video default to 30 seconds with
-5 seconds of overlap. PDFs default to one page. Text targets 500 whitespace-separated
-words with a tolerance of 20% in words, preferring blank lines, then sentence
-endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
-`skip` defaults to `true`. Set it to `false` to throw when a source folder
-already exists, before any transcription requests or new parts are written.
 
 #### audio?
 
 \{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
 
-Audio clip length, overlap and optional tolerance in seconds.
-Tolerance defaults to 5 with transcription, capped at half the difference
-between length and overlap. Use 0 for fixed timing.
+Audio clip settings in seconds.
 
 #### audio.overlap?
 
 `number`
 
+Time shared with the next clip. Defaults to 5 seconds.
+
 #### audio.seconds?
 
 `number`
+
+Target clip length. Defaults to 30 seconds.
 
 #### audio.tolerance?
 
 `number`
 
+Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+
 #### metrics?
 
 \{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalUncachedCost?`: `number`; \}
 
-Pass an empty object to collect transcription totals.
-Reuse it across calls to accumulate requests, cache hits, errors, input and
-output tokens, estimated costs in USD and request time in milliseconds.
-Tokens, `totalCost` and `totalDurationMs` include original usage from cached
-responses and restored folders. Folder restores leave requests, cache hits,
-errors and `totalUncachedCost` unchanged. Only successful fresh requests add
-to `totalUncachedCost`. Missing usage counts as zero. Failed requests can
+Pass `{}` to collect totals or reuse an object across calls.
+Restored folders add the saved tokens, estimated cost and request duration
+once per source. Missing `metrics.json` adds no usage. Failed requests can
 still incur charges.
 
 #### metrics.totalCacheHits?
 
 `number`
 
+Responses served by the Journalism AI cache.
+
 #### metrics.totalCost?
 
 `number`
+
+Estimated cost in USD, including cached responses.
 
 #### metrics.totalDurationMs?
 
 `number`
 
+Sum of original request durations in milliseconds, including cached responses. Concurrent requests can overlap.
+
 #### metrics.totalErrors?
 
 `number`
+
+Failed transcription sections.
 
 #### metrics.totalInputTokens?
 
 `number`
 
+Reported input tokens, including cached responses.
+
 #### metrics.totalOutputTokens?
 
 `number`
+
+Reported output tokens, including cached responses.
 
 #### metrics.totalRequests?
 
 `number`
 
+Provider requests, including failed attempts.
+
 #### metrics.totalUncachedCost?
 
 `number`
+
+Estimated cost in USD of successful fresh requests only.
 
 #### pdf?
 
 \{ `pages?`: `number`; \}
 
+Split PDFs by page.
+
 #### pdf.pages?
 
 `number`
+
+Pages per part. Defaults to 1.
 
 #### skip?
 
 `boolean`
 
+Defaults to `true`. Restore saved rows with their
+original settings. Missing metadata, numbered parts or a transcript for
+saved speech cause that source to be reprocessed, which can incur charges.
+Invalid metadata throws. Set to `false` to reject existing source folders
+before transcription or splitting.
+
 #### text?
 
 \{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}
+
+`words` defaults to 500 per part. `tolerance` is a
+word count and defaults to 20% of the target, rounded down. Cuts favor
+blank lines, then sentence endings. Use `{ paragraphs: 3 }` instead to group
+whole paragraphs. Parts are trimmed. Blank files produce no parts.
 
 #### transcription?
 
 `boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `diarization?`: `boolean`; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
 
-Set to `true` to use environment settings or pass
-a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
-`project`, `location`, `credentials`). Set `diarization: false` to disable
-Gemini speaker labels. Ollama does not support speaker labels.
-Use `ollama` to set a custom host and
-headers. Journalism AI caches transcripts in `.journalism-cache` by default.
-Set `cache: false` to disable this. Set `concurrency` to a positive integer
-to limit simultaneous transcription requests across files and sections
-within this call (default 1). Results stay in source order. A failure stops
-new requests and waits for active requests to settle before cleanup.
+Off by default. Set to `true` to use environment
+settings, or pass an object with these options.
+- `provider` defaults to `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`, then
+  `"gemini"` when no provider settings are supplied.
+- `model` defaults to `AI_TRANSCRIPTION_MODEL`.
+- For Gemini, use `apiKey` (`AI_KEY`) or Vertex AI with `project` (`AI_PROJECT`),
+  `location` (`AI_LOCATION`) and optional `credentials`. Set `vertex: false`
+  to use the Developer API when a Vertex project is configured.
+- `diarization` defaults to `true` for Gemini. Set it to `false` to omit
+  speaker labels. Ollama does not support speaker labels.
+- `ollama` sets a custom server with `host` and optional `headers`.
+- `concurrency` limits simultaneous requests across files and sections (default 1).
+- `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI
+  cache in `.journalism-cache`. This does not disable folder reuse.
 
 #### verbose?
 
 `boolean`
 
-Log source files, transcription sections, model, timing,
-usage, cache hits and output counts. Skipped files are listed by name with
-the reason. Logs omit transcript text and credentials. Defaults to `false`.
+Log progress, request details and part counts without
+transcript text or credentials. Defaults to `false`.
 
 #### video?
 
 \{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
 
-Video clip timing in seconds, with the same settings as audio.
+Video clip settings in seconds.
 
 #### video.overlap?
 
 `number`
 
+Time shared with the next clip. Defaults to 5 seconds.
+
 #### video.seconds?
 
 `number`
+
+Target clip length. Defaults to 30 seconds.
 
 #### video.tolerance?
 
 `number`
 
+Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+
 ## Returns
 
 `Promise`\<`object`[]\>
 
-One row per part with absolute source and output paths, type,
-one-based index, requested start, end and duration in seconds, inclusive
-one-based pageStart and pageEnd, and words. Enabling transcription adds a
-plain-text `transcription` field for the clip. Inapplicable values are null.
+Rows sorted by source path, then part number. Each has absolute
+`source` and `path`, `type`, a one-based `index`, requested `start`, `end`
+and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
+count. Rows created with transcription enabled include plain text in
+`transcription`. Inapplicable values are `null`.
 
 ## Examples
 
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
 
-const parts = await splitMedia("interviews", "clips", {
-  video: { seconds: 30, overlap: 5 },
-  audio: { seconds: 30, overlap: 5 },
+const parts = await splitMedia("data/raw", "data/parts", {
+  video: { seconds: 60, overlap: 5 },
+  pdf: { pages: 2 },
+  text: { paragraphs: 3 },
   verbose: true,
-  pdf: { pages: 1 },
-  text: { words: 500, tolerance: 100 },
 });
-console.log(parts);
+console.table(parts);
 ```
 
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
 
-const parts = await splitMedia("interviews", "clips", { skip: true });
-console.log(parts.map((part) => part.path));
-```
-
-```ts
+// Set AI_TRANSCRIPTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
 const metrics = {};
 const clips = await splitMedia("interview.mp4", "clips", {
-  metrics,
   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
-  video: { seconds: 30, overlap: 5, tolerance: 5 },
+  metrics,
 });
+console.table(clips);
 console.log(metrics);
-console.log(clips.map(({ start, end, transcription }) => ({ start, end, transcription })));
 ```
 
 ```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+// Set AI_TRANSCRIPTION_MODEL to an installed Ollama transcription model.
 const clips = await splitMedia("interview.wav", "clips", {
   transcription: { provider: "ollama" },
 });
-console.log(clips[0].transcription);
+console.log(clips[0]?.transcription);
 ```
