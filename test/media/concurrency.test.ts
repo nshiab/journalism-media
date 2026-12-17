@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { splitMedia } from "../../src/index.ts";
@@ -39,7 +39,10 @@ async function longRecording() {
   data.write("data", 36);
   data.writeUInt32LE(data.length - 44, 40);
   await writeFile("a.wav", data);
-  return ["a.wav", "test/data/media/blue.mp4", "test/data/media/tone.mp3"];
+  // Keep all three inputs under one root so absolute paths sort the same on every runner.
+  await copyFile("test/data/media/blue.mp4", "blue.mp4");
+  await copyFile("test/data/media/tone.mp3", "tone.mp3");
+  return ["a.wav", "blue.mp4", "tone.mp3"];
 }
 
 test("one rolling limit spans sections and files, preserving source order", async () => {
