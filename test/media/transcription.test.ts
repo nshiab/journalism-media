@@ -5,11 +5,13 @@ import { z } from "zod";
 import { splitMedia } from "../../src/index.ts";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 test("Gemini receives only the MP4 audio and its words guide video cuts", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [
     { word: "News", startOffset: "28s", endOffset: "30s" },
     { word: "today.", startOffset: "30s", endOffset: "32s" },
@@ -44,6 +46,7 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
   expect(fetch).toHaveBeenCalledOnce();
   expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "News today." });
   expect(rows.at(-1)?.transcript).toBeNull();
+  expect(log).not.toHaveBeenCalled();
 });
 
 test("Ollama uses overlapping WAV windows and merges their local timestamps", async () => {
@@ -96,11 +99,24 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     const text = segments.map((s) => s.text).join(" ");
     return Response.json({ task: "transcribe", duration: 602.5, text, segments });
   });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const options = { transcription: true, verbose: true };
   // Retry a failed second window without retranscribing or writing the first one.
-  await expect(splitMedia("long.wav", "audio", { transcription: true })).rejects.toThrow(/503/);
+  await expect(splitMedia("long.wav", "audio", options)).rejects.toThrow(/503/);
   expect(lengths).toEqual([602.5, 602.5]);
   expect(await readdir("audio")).toEqual([]);
-  const rows = await splitMedia("long.wav", "audio", { transcription: true });
+  expect(log).toHaveBeenLastCalledWith("long.wav — Section 2/2 — Failed");
+  log.mockClear();
+  const rows = await splitMedia("long.wav", "audio", options);
+  expect(log.mock.calls.slice(0, 6)).toEqual([
+    ["Found 1 file."],
+    ["long.wav — Preparing audio for Ollama"],
+    ["long.wav — Section 1/2 — Started"],
+    ["long.wav — Section 1/2 — Loaded from cache"],
+    ["long.wav — Section 2/2 — Started"],
+    ["long.wav — Section 2/2 — Completed"],
+  ]);
+  expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing|test-model/);
   expect(lengths).toEqual([602.5, 602.5, 602.5]);
   expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "Opening." });
   const shared = rows.filter((row) => row.transcript?.includes("Shared."));

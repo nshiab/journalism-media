@@ -14,7 +14,7 @@ export default async function* transcriptionAudio(input: Input, source: string, 
 
   const count = duration <= 15 * 60 ? 1 : Math.round(duration / (10 * 60));
   if (count === 1 && extname(source).toLowerCase() !== ".mp4") {
-    yield { path: source, start: first, end: last };
+    yield { path: source, start: first, end: last, count };
     return;
   }
 
@@ -64,6 +64,6 @@ export default async function* transcriptionAudio(input: Input, source: string, 
         offset = (await packets.getKeyPacket(packet.timestamp - preRoll))?.timestamp ?? first;
       }
     }
-    yield { path, start: offset, end };
+    yield { path, start: offset, end, count };
   }
 }

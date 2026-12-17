@@ -42,6 +42,18 @@ MP4 and MP3 clips can play slightly longer than requested because the splitter
 copies encoded frames and audio packets. The reported times describe the
 requested window. Leave a margin when a downstream service limits clip length.
 
+## Follow progress in the terminal
+
+```ts
+const parts = await splitMedia("data/raw", "data/parts", { verbose: true });
+```
+
+By default, `splitMedia()` runs quietly. Set `verbose: true` to see the file
+count, relative filenames, parts created or skipped, and elapsed time.
+With transcription enabled, each section is labeled with its filename and
+section number so concurrent requests are easy to follow. The log identifies
+cache hits and failed sections without printing transcript text or credentials.
+
 ## Customize the split
 
 ```ts

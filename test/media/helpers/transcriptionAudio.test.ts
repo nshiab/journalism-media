@@ -60,7 +60,9 @@ test("reuses a short MP3 and includes decoder pre-roll in long recording offsets
   using input = open(music);
   const windows = [];
   for await (const window of transcriptionAudio(input, music)) windows.push(window);
-  expect(windows).toEqual([{ path: music, start: 0, end: await input.computeDuration() }]);
+  expect(windows).toEqual([
+    { path: music, start: 0, end: await input.computeDuration(), count: 1 },
+  ]);
 
   const audio = await input.getPrimaryAudioTrack();
   if (!audio) throw new Error("Missing MP3 fixture track.");

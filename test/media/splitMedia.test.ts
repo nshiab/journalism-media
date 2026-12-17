@@ -2,7 +2,7 @@ import { access, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:f
 import { join, relative, resolve } from "node:path";
 import { PDFDocument } from "@pdfme/pdf-lib";
 import { FilePathSource, Input, MP3, MP4, WAVE } from "mediabunny";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { splitMedia } from "../../src/index.ts";
 
 test("discovers mixed files, preserves nested paths, skips duplicates and excludes its own output", async () => {
@@ -231,4 +231,39 @@ test("rejects broken input without leaving a partial file that would be skipped 
   await writeFile("broken.mp4", "invalid media");
   await expect(splitMedia("broken.mp4", "broken-output")).rejects.toThrow();
   expect(await readdir("broken-output")).toEqual([]);
+});
+
+test("verbose reports file and part counts once without exposing contents or changing results", async () => {
+  await mkdir("archive/may", { recursive: true });
+  await mkdir("output");
+  await writeFile("archive/may/notes.txt", "private interview");
+  await writeFile("archive/report.md", "private story");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const options = { text: { words: 1 }, verbose: true };
+    const parts = await splitMedia("archive", "output", options);
+    expect(log.mock.calls.slice(0, -1)).toEqual([
+      ["Found 2 files."],
+      [`[1/2] ${join("may", "notes.txt")} — Splitting`],
+      [`[1/2] ${join("may", "notes.txt")} — Created 2, skipped 0`],
+      ["[2/2] report.md — Splitting"],
+      ["[2/2] report.md — Created 2, skipped 0"],
+    ]);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^Finished in [\d.]+s\. Output files created 4, skipped 0\.$/),
+    );
+    log.mockClear();
+    await rm(parts[0].path);
+    expect(await splitMedia("archive", "output", { ...options, skip: true })).toEqual(parts);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("Output files created 1, skipped 3."),
+    );
+    log.mockClear();
+    expect(
+      await splitMedia("archive", "output", { ...options, skip: true, verbose: false }),
+    ).toEqual(parts);
+    expect(log).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
 });

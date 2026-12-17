@@ -46,6 +46,18 @@ MP4 and MP3 clips can play slightly longer than requested because the splitter
 copies encoded frames and audio packets. The reported times describe the
 requested window. Leave a margin when a downstream service limits clip length.
 
+## Follow progress in the terminal
+
+```ts
+const parts = await splitMedia("data/raw", "data/parts", { verbose: true });
+```
+
+By default, `splitMedia()` runs quietly. Set `verbose: true` to see the file
+count, relative filenames, parts created or skipped, and elapsed time.
+With transcription enabled, each section is labeled with its filename and
+section number so concurrent requests are easy to follow. The log identifies
+cache hits and failed sections without printing transcript text or credentials.
+
 ## Customize the split
 
 ```ts
@@ -147,7 +159,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:302](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L302)
+Defined in: [splitMedia.ts:324](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L324)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -249,6 +261,14 @@ to limit simultaneous transcription requests across files and sections
 within this call (default 1). Results stay in source order. A failure stops
 new requests and waits for active requests to settle before cleanup.
 
+###### verbose?
+
+`boolean`
+
+Log the file count, transcription progress, and parts
+created or skipped for each file. Defaults to `false`. Logs include filenames
+but omit transcript text and provider credentials.
+
 ###### video?
 
 \{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
@@ -284,6 +304,7 @@ import { splitMedia } from "@nshiab/journalism-media";
 const parts = await splitMedia("interviews", "clips", {
   video: { seconds: 30, overlap: 5 },
   audio: { seconds: 30, overlap: 5 },
+  verbose: true,
   pdf: { pages: 1 },
   text: { words: 500, tolerance: 100 },
 });

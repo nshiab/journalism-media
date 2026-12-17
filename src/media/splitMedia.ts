@@ -44,12 +44,14 @@ const settings = z.strictObject({
       const options = value === true ? {} : value;
       return { ...options, provider: transcriptionProvider(options) };
     }),
+  verbose: z.boolean().default(false),
   skip: z.boolean().default(false),
 });
 
 type Plan = {
   options: z.output<typeof settings>;
   transcripts: Map<string, TimedText[]>;
+  started: number;
 };
 
 async function* segments({ source, type }: MediaFile, { options, transcripts }: Plan) {
@@ -146,7 +148,9 @@ async function processFiles(
   const { options: config } = plan;
   const checkOnly = phase !== "write";
   const results = [];
-  for (const file of files) {
+  const log = config.verbose && !checkOnly;
+  let skipped = 0;
+  for (const [position, file] of files.entries()) {
     const { dir, name, ext } = parse(file.name);
     let directory = root;
     for (const component of dir.split(sep)) {
@@ -174,11 +178,15 @@ async function processFiles(
       await destination(1);
       continue;
     }
+    const label = `[${position + 1}/${files.length}] ${file.name}`;
+    if (log) console.log(`${label} — Splitting`);
     let index = 0;
+    let kept = 0;
     for await (const part of segments(file, plan)) {
       const { path, entry } = await destination(++index);
       if (checkOnly) continue;
-      if (!entry) await writePart(path, part.write);
+      if (entry) kept++;
+      else await writePart(path, part.write);
       results.push({
         source: file.source,
         path,
@@ -194,6 +202,16 @@ async function processFiles(
       });
     }
     if (!checkOnly) plan.transcripts.delete(file.source);
+    if (log) {
+      skipped += kept;
+      console.log(`${label} — Created ${index - kept}, skipped ${kept}`);
+    }
+  }
+  if (log) {
+    const seconds = ((performance.now() - plan.started) / 1000).toFixed(2);
+    console.log(
+      `Finished in ${seconds}s. Output files created ${results.length - skipped}, skipped ${skipped}.`,
+    );
   }
   return results;
 }
@@ -246,6 +264,7 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * const parts = await splitMedia("interviews", "clips", {
  *   video: { seconds: 30, overlap: 5 },
  *   audio: { seconds: 30, overlap: 5 },
+ *   verbose: true,
  *   pdf: { pages: 1 },
  *   text: { words: 500, tolerance: 100 },
  * });
@@ -281,6 +300,9 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
  * Set `skip` to keep existing output files instead of throwing (default false).
+ * @param options.verbose Log the file count, transcription progress, and parts
+ * created or skipped for each file. Defaults to `false`. Logs include filenames
+ * but omit transcript text and provider credentials.
  * @param options.transcription Set to `true` to use environment settings or pass
  * a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
  * `project`, `location`, `credentials`). Use `ollama` to set a custom host and
@@ -323,12 +345,16 @@ export default async function splitMedia(
           credentials?: string | { email: string; privateKey: string };
           ollama?: { host: string; headers?: { [key: string]: string } };
         };
+    verbose?: boolean;
     skip?: boolean;
   } = {},
 ) {
+  const started = performance.now();
   const config = settings.parse(options);
   const { destination, files } = await mediaFiles(source, output);
-  const plan: Plan = { options: config, transcripts: new Map() };
+  if (config.verbose)
+    console.log(`Found ${files.length} ${files.length === 1 ? "file" : "files"}.`);
+  const plan: Plan = { options: config, transcripts: new Map(), started };
   if (
     config.transcription?.provider === "ollama" &&
     files.some(
@@ -343,7 +369,7 @@ export default async function splitMedia(
   const recordings = files.filter(({ type }) => type === "audio" || type === "video");
   if (config.transcription && recordings.length) {
     if (check) await processFiles(recordings, destination, plan, "first");
-    await transcribe(recordings, config.transcription, plan.transcripts);
+    await transcribe(recordings, config.transcription, plan.transcripts, config.verbose);
   }
   // A conflict late in a batch must not leave earlier files half processed.
   if (check) await processFiles(files, destination, plan, "check");

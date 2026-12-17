@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:302](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L302)
+Defined in: [splitMedia.ts:324](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L324)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -110,6 +110,14 @@ to limit simultaneous transcription requests across files and sections
 within this call (default 1). Results stay in source order. A failure stops
 new requests and waits for active requests to settle before cleanup.
 
+#### verbose?
+
+`boolean`
+
+Log the file count, transcription progress, and parts
+created or skipped for each file. Defaults to `false`. Logs include filenames
+but omit transcript text and provider credentials.
+
 #### video?
 
 \{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
@@ -145,6 +153,7 @@ import { splitMedia } from "@nshiab/journalism-media";
 const parts = await splitMedia("interviews", "clips", {
   video: { seconds: 30, overlap: 5 },
   audio: { seconds: 30, overlap: 5 },
+  verbose: true,
   pdf: { pages: 1 },
   text: { words: 500, tolerance: 100 },
 });

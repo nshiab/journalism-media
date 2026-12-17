@@ -84,6 +84,7 @@ export default async function transcribe(
   files: MediaFile[],
   options: Options & { provider: "gemini" | "ollama" },
   transcripts: Map<string, TimedText[]>,
+  verbose: boolean,
 ) {
   const { provider, concurrency = 1, ...settings } = options;
   const ai = await import("@nshiab/journalism-ai").catch((error: unknown) => {
@@ -95,12 +96,14 @@ export default async function transcribe(
   const sections = new Map<string, Section[]>();
   await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
 
-  async function request(source: string, path: string, section: Section) {
+  async function request(source: string, path: string, section: Section, label: string) {
+    if (verbose) console.log(`${label} — Started`);
     try {
-      const units =
+      const result =
         provider === "ollama"
-          ? (await ai.transcribeOllama(path, settings)).segments
-          : (await ai.transcribeGemini(path, settings)).words;
+          ? await ai.transcribeOllama(path, settings)
+          : await ai.transcribeGemini(path, settings);
+      const units = "segments" in result ? result.segments : result.words;
       section.units = units
         .map(({ text, start, end }) => ({
           text,
@@ -108,7 +111,10 @@ export default async function transcribe(
           end: end + section.start,
         }))
         .sort((a, b) => a.start - b.start);
+      if (verbose)
+        console.log(`${label} — ${result.fromCache ? "Loaded from cache" : "Completed"}`);
     } catch (cause) {
+      if (verbose) console.log(`${label} — Failed`);
       const message = cause instanceof Error ? cause.message : String(cause);
       // Stop scheduling immediately, even while this section's file is being removed.
       failure ??= {
@@ -137,12 +143,24 @@ export default async function transcribe(
       }
       const parts: Section[] = [];
       sections.set(source, parts);
-      if (type === "video" && !(await input.getPrimaryAudioTrack())) continue;
-      for await (const { path, start, end } of transcriptionAudio(input, source, directory.path)) {
+      if (type === "video" && !(await input.getPrimaryAudioTrack())) {
+        if (verbose) console.log(`${file.name} — No audio track, skipping transcription`);
+        continue;
+      }
+      if (verbose)
+        console.log(
+          `${file.name} — Preparing audio for ${provider === "gemini" ? "Gemini" : "Ollama"}`,
+        );
+      for await (const { path, start, end, count } of transcriptionAudio(
+        input,
+        source,
+        directory.path,
+      )) {
         if (failure) break recordings;
         const section: Section = { start, end, units: [] };
         parts.push(section);
-        const task = request(source, path, section)
+        const label = `${file.name} — Section ${parts.length}/${count}`;
+        const task = request(source, path, section, label)
           .catch((error: unknown) => {
             failure ??= { error };
           })
