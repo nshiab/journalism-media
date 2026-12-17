@@ -45,9 +45,8 @@ test("rejects a later conflict before writing any new parts unless skip is true"
   const rows = await splitMedia(sources, "notes-out", { text });
   expect(rows.map((row) => row.words)).toEqual([1, 2, 3]);
   const [first, a, b] = rows;
-  expect((await readFile(a.path, "utf8")) + (await readFile(b.path, "utf8"))).toBe(
-    "\uFEFFOne two\n\nthree four five.",
-  );
+  expect(await readFile(a.path, "utf8")).toBe("One two");
+  expect(await readFile(b.path, "utf8")).toBe("three four five.");
   await rm(first.path);
   await rm(a.path);
   await writeFile(b.path, "edited");
@@ -61,9 +60,20 @@ test("rejects a later conflict before writing any new parts unless skip is true"
   expect(await readdir("notes-out")).toEqual(["notes-002.txt", "unrelated"]);
   expect(await splitMedia(sources, "notes-out", { text, skip: true })).toEqual(rows);
   expect(await readFile(first.path, "utf8")).toBe("first");
-  expect(await readFile(a.path, "utf8")).toBe("\uFEFFOne two\n\n");
+  expect(await readFile(a.path, "utf8")).toBe("One two");
   expect(await readFile(b.path, "utf8")).toBe("edited");
   expect(await readFile("notes-out/unrelated", "utf8")).toBe("old");
+});
+
+test("trims Markdown segments, keeps internal whitespace and skips blank text files", async () => {
+  await writeFile("story.md", "  First  line.\n\n  Second.\n\nThird. \t\n");
+  await writeFile("blank.txt", "\n \t\r\n");
+  const rows = await splitMedia(["story.md", "blank.txt"], "trimmed", { text: { paragraphs: 2 } });
+  expect(await readdir("trimmed")).toEqual(["story-001.md", "story-002.md"]);
+  expect(await Promise.all(rows.map((row) => readFile(row.path, "utf8")))).toEqual([
+    "First  line.\n\n  Second.",
+    "Third.",
+  ]);
 });
 
 test("allows unrelated files and rejects unknown options without deleting anything", async () => {
@@ -141,24 +151,32 @@ test("splits PDFs by page in order, including a final partial group", async () =
   expect(widths).toEqual([[100, 200], [300]]);
 });
 
-test("splits MP4 and MP3 with overlapping defaults and preserves primary audio and video", async () => {
+test("splits MP4 and MP3 into 30-second clips with 5-second overlaps and preserves primary audio and video", async () => {
   const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "clips");
-  expect(rows.filter((p) => p.type === "video").map((p) => p.start)).toEqual([0, 55, 110]);
-  expect(rows.filter((p) => p.type === "audio").map((p) => p.start)).toEqual([0, 55]);
+  for (const type of ["video", "audio"]) {
+    const clips = rows.filter((row) => row.type === type);
+    expect(clips.map((row) => row.start)).toEqual([0, 25, 50, 75, 100]);
+    expect(clips.slice(0, -1).map((row) => row.duration)).toEqual([30, 30, 30, 30]);
+  }
   for (const row of rows) {
     const input = new Input({ source: new FilePathSource(row.path), formats: [MP3, MP4] });
     try {
       expect(await input.getPrimaryAudioTrack()).toBeTruthy();
       expect(Boolean(await input.getPrimaryVideoTrack())).toBe(row.type === "video");
-      expect(Math.abs((await input.computeDuration()) - Number(row.duration))).toBeLessThan(0.5);
+      // The 8 kHz MP3 fixture needs six 72 ms frames of decoder pre-roll.
+      // Allow one additional frame at each end for alignment.
+      const maxPadding = row.type === "audio" ? (6 + 2) * 0.072 : 0.5;
+      const padding = (await input.computeDuration()) - Number(row.duration);
+      expect(padding).toBeGreaterThanOrEqual(0);
+      expect(padding).toBeLessThan(maxPadding);
     } finally {
       input.dispose();
     }
   }
 });
 
-test("produces exact PCM WAV windows with no extra overlap-only tail", async () => {
-  const data = Buffer.alloc(44 + 4 * 8000 * 2);
+function wav(seconds: number) {
+  const data = Buffer.alloc(44 + seconds * 8000 * 2);
   data.write("RIFF");
   data.writeUInt32LE(data.length - 8, 4);
   data.write("WAVEfmt ", 8);
@@ -171,7 +189,20 @@ test("produces exact PCM WAV windows with no extra overlap-only tail", async () 
   data.writeUInt16LE(16, 34);
   data.write("data", 36);
   data.writeUInt32LE(data.length - 44, 40);
-  await writeFile("recording.wav", data);
+  return data;
+}
+
+test("defaults to 30-second WAV clips with 5 seconds of overlap", async () => {
+  await writeFile("default.wav", wav(55));
+  const rows = await splitMedia("default.wav", "default-wav");
+  expect(rows.map((row) => [row.start, row.end])).toEqual([
+    [0, 30],
+    [25, 55],
+  ]);
+});
+
+test("produces exact PCM WAV windows with no extra overlap-only tail", async () => {
+  await writeFile("recording.wav", wav(4));
   const rows = await splitMedia("recording.wav", "wav", { audio: { seconds: 3, overlap: 2 } });
   expect(rows.map((p) => [p.start, p.end])).toEqual([
     [0, 3],

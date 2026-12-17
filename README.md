@@ -34,7 +34,7 @@ an array of paths. Folders and globs ignore unsupported file types.
 
 | Files         | Default split                           |
 | ------------- | --------------------------------------- |
-| MP4, MP3, WAV | 60 seconds with a 5-second overlap      |
+| MP4, MP3, WAV | 30 seconds with a 5-second overlap      |
 | PDF           | One page                                |
 | UTF-8 TXT, MD | 500 words with a tolerance of 100 words |
 
@@ -58,7 +58,8 @@ console.table(parts);
 
 Text splits favor blank lines within the tolerance, then sentence endings,
 then the target word count. Use `text: { paragraphs: 3 }` to group whole
-paragraphs. Text segments preserve whitespace and do not overlap.
+paragraphs. Text segments do not overlap. Each segment is trimmed at both
+ends, preserving spaces and line breaks inside it. Blank files produce no parts.
 
 ## Resume an interrupted run
 

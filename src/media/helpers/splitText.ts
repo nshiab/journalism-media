@@ -11,7 +11,7 @@ function nearestBoundary(ends: number[], tolerance: number) {
 }
 
 /**
- * Split on non-whitespace runs, keeping separators with the preceding segment.
+ * Count non-whitespace runs as words and trim the edges of each segment.
  * Paragraphs end at blank lines. In word mode, prefer a nearby paragraph end,
  * then sentence punctuation, then the exact target word count.
  *
@@ -22,7 +22,7 @@ function nearestBoundary(ends: number[], tolerance: number) {
  * ```
  * @param text Original text, including whitespace.
  * @param options Validated word target and tolerance, or a paragraph count.
- * @returns Consecutive segments whose text concatenates to the original input.
+ * @returns Trimmed segments with internal whitespace preserved. Blank input yields none.
  */
 export default function splitText(
   text: string,
@@ -46,11 +46,10 @@ export default function splitText(
   }
 
   const total = offsets.length - 1;
-  if (!total) return text ? [{ text, words: 0 }] : [];
   const segments: { text: string; words: number }[] = [];
   let start = 0;
   function emit(end: number) {
-    segments.push({ text: text.slice(offsets[start], offsets[end]), words: end - start });
+    segments.push({ text: text.slice(offsets[start], offsets[end]).trim(), words: end - start });
     start = end;
   }
 

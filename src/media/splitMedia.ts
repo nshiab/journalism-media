@@ -6,7 +6,7 @@ import splitText from "./helpers/splitText.ts";
 
 const timing = z
   .strictObject({
-    seconds: z.number().positive().default(60),
+    seconds: z.number().positive().default(30),
     overlap: z.number().nonnegative().default(5),
   })
   .refine(({ seconds, overlap }) => overlap < seconds, "Overlap must be shorter than each clip.");
@@ -185,6 +185,9 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * Metadata is calculated from the current inputs and settings. Use a fresh
  * directory if either changes because existing files are not verified.
  *
+ * Text segments have leading and trailing whitespace removed. Internal spacing
+ * and line breaks are preserved. Blank text files produce no parts.
+ *
  * MP4 and MP3 clips copy encoded data, so playback can extend beyond the
  * requested window to accommodate keyframes or audio packets. Only primary
  * video and audio tracks are included. WAV clips use PCM audio.
@@ -194,8 +197,8 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * import { splitMedia } from "@nshiab/journalism-media";
  *
  * const parts = await splitMedia("interviews", "clips", {
- *   video: { seconds: 60, overlap: 5 },
- *   audio: { seconds: 60, overlap: 5 },
+ *   video: { seconds: 30, overlap: 5 },
+ *   audio: { seconds: 30, overlap: 5 },
  *   pdf: { pages: 1 },
  *   text: { words: 500, tolerance: 100 },
  * });
@@ -211,7 +214,7 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * @param source File, folder (recursive), glob (`*` or `**`), or array of paths.
  * Folders and globs select MP4, MP3, WAV, PDF, TXT and MD files.
  * @param output Directory for numbered parts. Cannot contain the source.
- * @param options Split settings. Audio and video default to 60 seconds with
+ * @param options Split settings. Audio and video default to 30 seconds with
  * 5 seconds of overlap. PDFs default to one page. Text targets 500 whitespace-separated
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.

@@ -38,7 +38,7 @@ an array of paths. Folders and globs ignore unsupported file types.
 
 | Files         | Default split                           |
 | ------------- | --------------------------------------- |
-| MP4, MP3, WAV | 60 seconds with a 5-second overlap      |
+| MP4, MP3, WAV | 30 seconds with a 5-second overlap      |
 | PDF           | One page                                |
 | UTF-8 TXT, MD | 500 words with a tolerance of 100 words |
 
@@ -62,7 +62,8 @@ console.table(parts);
 
 Text splits favor blank lines within the tolerance, then sentence endings,
 then the target word count. Use `text: { paragraphs: 3 }` to group whole
-paragraphs. Text segments preserve whitespace and do not overlap.
+paragraphs. Text segments do not overlap. Each segment is trimmed at both
+ends, preserving spaces and line breaks inside it. Blank files produce no parts.
 
 ## Resume an interrupted run
 
@@ -98,7 +99,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:224](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L224)
+Defined in: [splitMedia.ts:227](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L227)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -106,6 +107,9 @@ an error before any new parts are written. Set `skip: true` to keep existing
 files and create only missing parts. Skipped paths are included in the results.
 Metadata is calculated from the current inputs and settings. Use a fresh
 directory if either changes because existing files are not verified.
+
+Text segments have leading and trailing whitespace removed. Internal spacing
+and line breaks are preserved. Blank text files produce no parts.
 
 MP4 and MP3 clips copy encoded data, so playback can extend beyond the
 requested window to accommodate keyframes or audio packets. Only primary
@@ -128,7 +132,7 @@ Directory for numbered parts. Cannot contain the source.
 
 ##### options?
 
-Split settings. Audio and video default to 60 seconds with
+Split settings. Audio and video default to 30 seconds with
 5 seconds of overlap. PDFs default to one page. Text targets 500 whitespace-separated
 words with a tolerance of 20% in words, preferring blank lines, then sentence
 endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
@@ -188,8 +192,8 @@ one-based pageStart and pageEnd, and words. Inapplicable values are null.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const parts = await splitMedia("interviews", "clips", {
-  video: { seconds: 60, overlap: 5 },
-  audio: { seconds: 60, overlap: 5 },
+  video: { seconds: 30, overlap: 5 },
+  audio: { seconds: 30, overlap: 5 },
   pdf: { pages: 1 },
   text: { words: 500, tolerance: 100 },
 });
