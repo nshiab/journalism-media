@@ -1,8 +1,8 @@
-# Journalism Media v0.1.0
+# Journalism Media v0.1.1
 
 > Split local video, audio, PDFs and text into smaller files for journalism projects.
 
-- [README](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.0/README.md): Installation, examples and usage.
+- [README](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.1/README.md): Installation, examples and usage.
 
 ## API
-- [splitMedia](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.0/docs/functions/splitMedia.md): splitMedia function
+- [splitMedia](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.1/docs/functions/splitMedia.md): splitMedia function

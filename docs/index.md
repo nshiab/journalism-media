@@ -1,4 +1,4 @@
-**Journalism Media v0.1.0**
+**Journalism Media v0.1.1**
 
 ***
 

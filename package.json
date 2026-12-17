@@ -1,6 +1,6 @@
 {
   "name": "@nshiab/journalism-media",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Split local video, audio, PDFs and text into smaller files for journalism projects.",
   "homepage": "https://nshiab.github.io/journalism-media/",
   "license": "MIT",
