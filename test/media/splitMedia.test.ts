@@ -1,0 +1,203 @@
+import { access, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import { PDFDocument } from "@pdfme/pdf-lib";
+import { FilePathSource, Input, MP3, MP4, WAVE } from "mediabunny";
+import { expect, test } from "vite-plus/test";
+import { splitMedia } from "../../src/index.ts";
+
+test("discovers mixed files, preserves nested paths, skips duplicates and excludes its own output", async () => {
+  await mkdir("folder/sub", { recursive: true });
+  await writeFile("folder/sub/story.MD", "one two\n\nthree\n\nfour five");
+  await writeFile("folder/story.txt", "Hello");
+  await writeFile("folder/skip.jpg", "unsupported");
+  const run = () =>
+    splitMedia(["folder", "folder/**/*.txt"], "folder/out", {
+      text: { paragraphs: 2 },
+      skip: true,
+    });
+  const rows = await run();
+  expect(rows.map((row) => [relative("folder/out", row.path), row.words])).toEqual([
+    ["story-001.txt", 1],
+    [join("sub", "story-001.MD"), 3],
+    [join("sub", "story-002.MD"), 2],
+  ]);
+  expect(rows.find((row) => row.words === 1)).toEqual({
+    source: resolve("folder/story.txt"),
+    path: resolve("folder/out/story-001.txt"),
+    type: "text",
+    index: 1,
+    start: null,
+    end: null,
+    duration: null,
+    pageStart: null,
+    pageEnd: null,
+    words: 1,
+  });
+  expect(await run()).toEqual(rows);
+  expect(await splitMedia("folder/*", "shallow")).toHaveLength(1);
+});
+
+test("rejects a later conflict before writing any new parts unless skip is true", async () => {
+  await writeFile("a-first.txt", "first");
+  await writeFile("notes.txt", "\uFEFFOne two\n\nthree four five.");
+  const sources = ["a-first.txt", "notes.txt"];
+  const text = { words: 3, tolerance: 1 };
+  const rows = await splitMedia(sources, "notes-out", { text });
+  expect(rows.map((row) => row.words)).toEqual([1, 2, 3]);
+  const [first, a, b] = rows;
+  expect((await readFile(a.path, "utf8")) + (await readFile(b.path, "utf8"))).toBe(
+    "\uFEFFOne two\n\nthree four five.",
+  );
+  await rm(first.path);
+  await rm(a.path);
+  await writeFile(b.path, "edited");
+  await writeFile("notes-out/unrelated", "old");
+  await expect(splitMedia(sources, "notes-out", { text })).rejects.toThrow(
+    /notes-002\.txt.*already exists.*skip: true/,
+  );
+  await expect(splitMedia(sources, "notes-out", { text, skip: false })).rejects.toThrow(
+    /already exists/,
+  );
+  expect(await readdir("notes-out")).toEqual(["notes-002.txt", "unrelated"]);
+  expect(await splitMedia(sources, "notes-out", { text, skip: true })).toEqual(rows);
+  expect(await readFile(first.path, "utf8")).toBe("first");
+  expect(await readFile(a.path, "utf8")).toBe("\uFEFFOne two\n\n");
+  expect(await readFile(b.path, "utf8")).toBe("edited");
+  expect(await readFile("notes-out/unrelated", "utf8")).toBe("old");
+});
+
+test("allows unrelated files and rejects unknown options without deleting anything", async () => {
+  await mkdir("existing");
+  await writeFile("existing/unrelated", "keep");
+  await writeFile("letter.txt", "hello");
+  await splitMedia("letter.txt", "existing");
+  const invalid = { skip: true, empty: true };
+  await expect(splitMedia("letter.txt", "existing", invalid)).rejects.toThrow(/empty/);
+  expect(await readFile("existing/unrelated", "utf8")).toBe("keep");
+  expect(await readFile("existing/letter-001.txt", "utf8")).toBe("hello");
+});
+
+test("validates settings, sources and destinations even with skip enabled", async () => {
+  await mkdir("protected/inputs", { recursive: true });
+  await writeFile("protected/inputs/page.txt", "safe");
+  await symlink(resolve("protected"), "alias", "dir");
+  await writeFile("source.txt", "safe");
+  for (const output of ["protected", "protected/inputs", "alias", "alias/inputs", "."]) {
+    await expect(splitMedia("protected/inputs/page.txt", output, { skip: true })).rejects.toThrow();
+  }
+  await expect(splitMedia("protected/inputs", "protected", { skip: true })).rejects.toThrow();
+  await expect(splitMedia("missing/*.txt", "protected", { skip: true })).rejects.toThrow();
+  for (const invalid of [
+    { video: { seconds: 5, overlap: 5 } },
+    { audio: { overlap: -1 } },
+    { pdf: { pages: 0 } },
+    { text: { words: 5, tolerance: 5 } },
+    { text: { paragraphs: 0 } },
+  ]) {
+    await expect(
+      splitMedia("source.txt", "protected", { ...invalid, skip: true }),
+    ).rejects.toThrow();
+  }
+  expect(await readFile("protected/inputs/page.txt", "utf8")).toBe("safe");
+});
+
+test("rejects collisions, unsupported files and symlinks inside the output directory", async () => {
+  await mkdir("nested/records", { recursive: true });
+  await mkdir("unsafe");
+  await writeFile("nested/records/a.txt", "safe");
+  await writeFile("a.txt", "also safe");
+  await writeFile("bad.bin", "not media");
+  await symlink(resolve("nested/records"), "unsafe/records", "dir");
+  await expect(splitMedia(["nested/records/a.txt", "a.txt"], "conflict")).rejects.toThrow(
+    /Conflicting/,
+  );
+  await expect(splitMedia("bad.bin", "unsupported")).rejects.toThrow(/Unsupported/);
+  await expect(splitMedia("nested", "unsafe")).rejects.toThrow(/Unsafe/);
+  await symlink(resolve("a.txt"), "unsafe/a-001.txt");
+  await expect(splitMedia("a.txt", "unsafe", { skip: true })).rejects.toThrow(/Unsafe/);
+  await expect(access("nested/records/a-001.txt")).rejects.toThrow();
+});
+
+test("splits PDFs by page in order, including a final partial group", async () => {
+  const pdf = await PDFDocument.create();
+  for (const width of [100, 200, 300]) pdf.addPage([width, 400]);
+  await writeFile("sample.pdf", await pdf.save());
+  const singles = await splitMedia("sample.pdf", "pages");
+  expect(singles.map((p) => [p.pageStart, p.pageEnd])).toEqual([
+    [1, 1],
+    [2, 2],
+    [3, 3],
+  ]);
+  const rows = await splitMedia("sample.pdf", "pairs", { pdf: { pages: 2 } });
+  expect(rows.map((p) => [p.pageStart, p.pageEnd])).toEqual([
+    [1, 2],
+    [3, 3],
+  ]);
+  const widths = [];
+  for (const row of rows) {
+    const part = await PDFDocument.load(await readFile(row.path));
+    widths.push(part.getPages().map((page) => page.getWidth()));
+  }
+  expect(widths).toEqual([[100, 200], [300]]);
+});
+
+test("splits MP4 and MP3 with overlapping defaults and preserves primary audio and video", async () => {
+  const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "clips");
+  expect(rows.filter((p) => p.type === "video").map((p) => p.start)).toEqual([0, 55, 110]);
+  expect(rows.filter((p) => p.type === "audio").map((p) => p.start)).toEqual([0, 55]);
+  for (const row of rows) {
+    const input = new Input({ source: new FilePathSource(row.path), formats: [MP3, MP4] });
+    try {
+      expect(await input.getPrimaryAudioTrack()).toBeTruthy();
+      expect(Boolean(await input.getPrimaryVideoTrack())).toBe(row.type === "video");
+      expect(Math.abs((await input.computeDuration()) - Number(row.duration))).toBeLessThan(0.5);
+    } finally {
+      input.dispose();
+    }
+  }
+});
+
+test("produces exact PCM WAV windows with no extra overlap-only tail", async () => {
+  const data = Buffer.alloc(44 + 4 * 8000 * 2);
+  data.write("RIFF");
+  data.writeUInt32LE(data.length - 8, 4);
+  data.write("WAVEfmt ", 8);
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(8000, 24);
+  data.writeUInt32LE(16000, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write("data", 36);
+  data.writeUInt32LE(data.length - 44, 40);
+  await writeFile("recording.wav", data);
+  const rows = await splitMedia("recording.wav", "wav", { audio: { seconds: 3, overlap: 2 } });
+  expect(rows.map((p) => [p.start, p.end])).toEqual([
+    [0, 3],
+    [1, 4],
+  ]);
+  for (const row of rows) {
+    const input = new Input({ source: new FilePathSource(row.path), formats: [WAVE] });
+    try {
+      expect(await input.computeDuration()).toBe(3);
+    } finally {
+      input.dispose();
+    }
+  }
+});
+
+test("honors separate audio and video settings with zero overlap", async () => {
+  const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "custom", {
+    audio: { seconds: 50, overlap: 0 },
+    video: { seconds: 100, overlap: 10 },
+  });
+  expect(rows.filter((row) => row.type === "audio").map((row) => row.start)).toEqual([0, 50, 100]);
+  expect(rows.filter((row) => row.type === "video").map((row) => row.start)).toEqual([0, 90]);
+});
+
+test("rejects broken input without leaving a partial file that would be skipped on rerun", async () => {
+  await writeFile("broken.mp4", "invalid media");
+  await expect(splitMedia("broken.mp4", "broken-output")).rejects.toThrow();
+  expect(await readdir("broken-output")).toEqual([]);
+});

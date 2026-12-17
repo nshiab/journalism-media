@@ -1,0 +1,48 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": ["src/index.ts"],
+  "name": "Journalism Media",
+  "includeVersion": true,
+  "validation": {
+    "notDocumented": true
+  },
+  "requiredToBeDocumented": ["Function", "Class", "Method", "Accessor"],
+  "treatValidationWarningsAsErrors": true,
+  "excludePrivate": true,
+  "excludeProtected": true,
+  "plugin": ["typedoc-github-theme", "typedoc-plugin-markdown", "typedoc-plugin-llms-txt"],
+  "hostedBaseUrl": "https://nshiab.github.io/journalism-media/",
+  "outputs": [
+    {
+      "name": "markdown",
+      "path": ".",
+      "options": {
+        "router": "module",
+        "entryFileName": "llm.md",
+        "mergeReadme": true,
+        "cleanOutputDir": false,
+        "llmsTxt": false,
+        "theme": "default"
+      }
+    },
+    {
+      "name": "markdown",
+      "path": "docs",
+      "options": {
+        "entryFileName": "index.md",
+        "out": "docs",
+        "llmsTxtHeader": {
+          "features": ["[README](../README.md): Installation, examples and usage."]
+        },
+        "theme": "default"
+      }
+    },
+    {
+      "name": "html",
+      "path": "site",
+      "options": {
+        "llmsTxt": false
+      }
+    }
+  ]
+}
