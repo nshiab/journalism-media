@@ -189,7 +189,12 @@ async function restore(file: MediaFile, directory: string) {
     const name = entry.name;
     const index = Number(parse(name).name.match(/-(\d+)$/)?.[1]);
     const numbered = Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
-    if (!numbered && name !== "metadata.json" && !(recording && name === "transcription.txt"))
+    if (
+      !numbered &&
+      name !== "metadata.json" &&
+      name !== "metrics.json" &&
+      !(recording && name === "transcription.txt")
+    )
       continue;
     if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
     outputs.add(name);
@@ -213,7 +218,7 @@ async function restore(file: MediaFile, directory: string) {
   }
   if (rows.some((row) => row.transcription != null) && !outputs.has("transcription.txt"))
     return { outputs, missing: "transcription.txt" };
-  return { rows };
+  return { rows, hasMetrics: outputs.has("metrics.json") };
 }
 
 // Publish each source folder only after all parts and metadata are complete.
@@ -248,6 +253,8 @@ async function writeSource(
   if (transcript?.sections) {
     await writeFile(join(temporary.path, "transcription.txt"), formatTranscription(transcript));
   }
+  const usage = transcript?.metrics ?? transcriptionMetrics.parse({});
+  await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
   if (!previous) {
     await rename(temporary.path, directory);
@@ -269,7 +276,8 @@ async function writeSource(
  * Split local video, audio, PDFs and UTF-8 text into files for later processing.
  * Each source gets a folder named after the file including its extension.
  * Subdirectories are preserved. The folder contains numbered parts and a
- * `metadata.json` array with the rows returned for that source. By default,
+ * `metadata.json` array with the rows returned for that source. A separate
+ * `metrics.json` records usage for that source, even when `metrics` is omitted. By default,
  * complete folders are restored before transcription or splitting. Missing
  * metadata, a numbered part or a transcript for saved speech triggers a full
  * rebuild of that source using the current settings. Unrelated files are kept.
@@ -349,9 +357,11 @@ async function writeSource(
  * @param options.metrics Pass an empty object to collect transcription totals.
  * Reuse it across calls to accumulate requests, cache hits, errors, input and
  * output tokens, estimated costs in USD and request time in milliseconds.
- * Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
- * results. Only fresh results add to `totalUncachedCost`. Missing usage counts
- * as zero. Failed requests can still incur charges.
+ * Tokens, `totalCost` and `totalDurationMs` include original usage from cached
+ * responses and restored folders. Folder restores leave requests, cache hits,
+ * errors and `totalUncachedCost` unchanged. Only successful fresh requests add
+ * to `totalUncachedCost`. Missing usage counts as zero. Failed requests can
+ * still incur charges.
  * @param options.verbose Log source files, transcription sections, model, timing,
  * usage, cache hits and output counts. Skipped files are listed by name with
  * the reason. Logs omit transcript text and credentials. Defaults to `false`.
@@ -435,11 +445,22 @@ export default async function splitMedia(
         throw new Error(
           `Output directory ${directory} already exists. Set skip: true to load saved parts or choose another output directory.`,
         );
-      const { rows, outputs, missing } = await restore(file, directory);
+      const { rows, outputs, missing, hasMetrics } = await restore(file, directory);
       if (!rows) {
         repairs.set(file.source, outputs);
         if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${missing}.`);
         continue;
+      }
+      if (config.metrics && hasMetrics) {
+        const usage = transcriptionMetrics.parse(
+          JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
+        );
+        config.metrics.totalInputTokens += usage.totalInputTokens;
+        config.metrics.totalOutputTokens += usage.totalOutputTokens;
+        config.metrics.totalCost += usage.totalCost;
+        config.metrics.totalDurationMs += usage.totalDurationMs;
+      } else if (config.metrics && config.verbose) {
+        console.log(`${file.name} — Missing metrics.json. Original usage is unavailable.`);
       }
       restored.set(file.source, rows);
       if (config.verbose)

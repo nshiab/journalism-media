@@ -39,12 +39,14 @@ export const transcriptionMetrics = z.object({
   totalDurationMs: amount,
 });
 
+type Metrics = z.output<typeof transcriptionMetrics>;
 type Options = z.output<typeof transcriptionOptions>;
 export type TimedText = { start: number; end: number; text: string };
 export type Transcript = {
   units: (TimedText & { section: number; speaker?: string | null })[];
   sections: number;
   diarization: boolean;
+  metrics: Metrics;
 };
 
 export function transcriptionProvider(options: Options) {
@@ -113,12 +115,10 @@ export default async function transcribe(
   options: Options & { provider: "gemini" | "ollama" },
   transcripts: Map<string, Transcript>,
   verbose: boolean,
-  metrics?: z.output<typeof transcriptionMetrics>,
+  metrics?: Metrics,
 ) {
   const { provider, concurrency = 1, diarization = provider === "gemini", ...settings } = options;
   const name = provider === "gemini" ? "Gemini" : "Ollama";
-  let requests = 0;
-  let cacheHits = 0;
   if (verbose) console.log(`Transcription enabled (${name}).`);
   const ai = await import("@nshiab/journalism-ai").catch((error: unknown) => {
     throw new Error("Install @nshiab/journalism-ai to enable transcription.", { cause: error });
@@ -126,35 +126,40 @@ export default async function transcribe(
   const media = await import("mediabunny");
   const active = new Set<Promise<void>>();
   let failure: { error: unknown } | undefined;
-  const sections = new Map<string, Section[]>();
+  const sections = new Map<string, { parts: Section[]; usage: Metrics }>();
   await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
 
-  async function request(source: string, path: string, section: Section, label: string) {
-    const requestOptions =
-      verbose || metrics
-        ? {
-            ...settings,
-            beforeRequest() {
-              requests++;
-              if (metrics) metrics.totalRequests++;
-              if (verbose) console.log(`${label} — Transcribing with ${name}`);
-            },
-          }
-        : settings;
+  async function request(
+    source: string,
+    path: string,
+    section: Section,
+    label: string,
+    usage: Metrics,
+  ) {
+    const requestOptions = {
+      ...settings,
+      beforeRequest() {
+        usage.totalRequests++;
+        if (metrics) metrics.totalRequests++;
+        if (verbose) console.log(`${label} — Transcribing with ${name}`);
+      },
+    };
     try {
       const result =
         provider === "ollama"
           ? await ai.transcribeOllama(path, requestOptions)
           : await ai.transcribeGemini(path, { ...requestOptions, diarization });
-      if (metrics) {
-        if (result.fromCache) metrics.totalCacheHits++;
-        metrics.totalDurationMs += result.durationMs;
+      // Each source keeps independent totals even when requests finish out of order.
+      for (const totals of [usage, metrics]) {
+        if (!totals) continue;
+        if (result.fromCache) totals.totalCacheHits++;
+        totals.totalDurationMs += result.durationMs;
         if ("words" in result) {
           const cost = result.estimatedCost ?? 0;
-          metrics.totalInputTokens += result.promptTokenCount ?? 0;
-          metrics.totalOutputTokens += result.outputTokenCount ?? 0;
-          metrics.totalCost += cost;
-          if (!result.fromCache) metrics.totalUncachedCost += cost;
+          totals.totalInputTokens += result.promptTokenCount ?? 0;
+          totals.totalOutputTokens += result.outputTokenCount ?? 0;
+          totals.totalCost += cost;
+          if (!result.fromCache) totals.totalUncachedCost += cost;
         }
       }
       const units = "segments" in result ? result.segments : result.words;
@@ -167,7 +172,6 @@ export default async function transcribe(
         }))
         .sort((a, b) => a.start - b.start);
       if (verbose) {
-        if (result.fromCache) cacheHits++;
         const status = `${label} — ${result.fromCache ? "Transcript loaded from cache" : "Transcribed"}`;
         if ("segments" in result) {
           const { text: _text, segments, ...details } = result;
@@ -207,7 +211,8 @@ export default async function transcribe(
         throw new Error(`Missing video track in ${source}.`);
       }
       const parts: Section[] = [];
-      sections.set(source, parts);
+      const usage = transcriptionMetrics.parse({});
+      sections.set(source, { parts, usage });
       if (type === "video" && !(await input.getPrimaryAudioTrack())) {
         if (verbose) console.log(`${file.name} — No audio track, skipping transcription`);
         continue;
@@ -223,7 +228,7 @@ export default async function transcribe(
         const section: Section = { index: parts.length + 1, start, end, units: [] };
         parts.push(section);
         const label = `${file.name} — Section ${parts.length} of ${count}`;
-        const task = request(source, path, section, label)
+        const task = request(source, path, section, label, usage)
           .catch((error: unknown) => {
             failure ??= { error };
           })
@@ -240,12 +245,21 @@ export default async function transcribe(
   if (failure) throw failure.error;
 
   // Requests may finish out of order. Join only in source order.
-  for (const [source, parts] of sections) {
+  let requests = 0;
+  let cacheHits = 0;
+  for (const [source, { parts, usage }] of sections) {
+    requests += usage.totalRequests;
+    cacheHits += usage.totalCacheHits;
     const timeline = parts[0]?.units ?? [];
     for (let i = 1; i < parts.length; i++) {
       joinWindow(timeline, parts[i].units, parts[i].start, parts[i - 1].end);
     }
-    transcripts.set(source, { units: timeline, sections: parts.length, diarization });
+    transcripts.set(source, {
+      units: timeline,
+      sections: parts.length,
+      diarization,
+      metrics: usage,
+    });
   }
   if (verbose) {
     console.log(

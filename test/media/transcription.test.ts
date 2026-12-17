@@ -107,7 +107,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     return Response.json({ task: "transcribe", duration: 602.5, text, segments });
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  const metrics = {};
+  const metrics = { totalDurationMs: 0 };
   const options = { transcription: true, verbose: true, metrics };
   // Retry a failed second window without retranscribing or writing the first one.
   await expect(splitMedia("long.wav", "audio", options)).rejects.toThrow(/503/);
@@ -171,7 +171,19 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(txt.match(/Shared\./g)).toHaveLength(1);
   expect(txt).not.toMatch(/Speaker/);
   expect(JSON.parse(await readFile("audio/long.wav/metadata.json", "utf8"))).toEqual(rows);
-  expect(metrics).toEqual(previous);
+  const usage = z
+    .object({
+      totalDurationMs: z.number(),
+      totalRequests: z.number(),
+      totalCacheHits: z.number(),
+      totalErrors: z.number(),
+    })
+    .parse(JSON.parse(await readFile("audio/long.wav/metrics.json", "utf8")));
+  expect(usage).toMatchObject({ totalRequests: 1, totalCacheHits: 1, totalErrors: 0 });
+  expect(metrics).toEqual({
+    ...previous,
+    totalDurationMs: previous.totalDurationMs + usage.totalDurationMs,
+  });
   expect(log).toHaveBeenCalledWith(
     "Transcription skipped for all recordings. 0 requests, 0 cache hits.",
   );
@@ -299,6 +311,38 @@ test("distinguishes one transcription request from five video clips and a text f
     totalUncachedCost: totalCost,
     totalDurationMs: totalDurationMs * 2,
   });
+
+  const usage = {
+    totalRequests: 0,
+    totalCacheHits: 0,
+    totalErrors: 0,
+    totalInputTokens: 3025,
+    totalOutputTokens: 2,
+    totalCost,
+    totalUncachedCost: 0,
+    totalDurationMs,
+  };
+  expect(JSON.parse(await readFile("mixed/interview.mp4/metrics.json", "utf8"))).toEqual({
+    ...usage,
+    totalRequests: 1,
+    totalUncachedCost: totalCost,
+  });
+  expect(JSON.parse(await readFile("other/interview.mp4/metrics.json", "utf8"))).toEqual({
+    ...usage,
+    totalCacheHits: 1,
+  });
+  const restored = {};
+  await splitMedia(["interview.mp4", "notes.txt"], "mixed", { metrics: restored });
+  expect(restored).toEqual(usage);
+  await splitMedia("interview.mp4", "other", { transcription, metrics: restored });
+  expect(restored).toEqual({
+    ...usage,
+    totalInputTokens: 6050,
+    totalOutputTokens: 4,
+    totalCost: totalCost * 2,
+    totalDurationMs: totalDurationMs * 2,
+  });
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 test("metrics accumulate concurrent requests without verbose logging", async () => {
@@ -346,6 +390,7 @@ test("restores nested metadata before processing new recordings", async () => {
   const transcription = { apiKey: "test", vertex: false, model: "test", cache: false };
   const original = await splitMedia("batch", "clips", { transcription });
   await writeFile("batch/sub/already-done.mp3", "must never be opened as media");
+  await rm("clips/sub/already-done.mp3/metrics.json");
   await copyFile("test/data/media/tone.mp3", "batch/sub/new.mp3");
   fetch.mockClear();
   const metrics = {};
@@ -359,23 +404,29 @@ test("restores nested metadata before processing new recordings", async () => {
   expect(metrics).toMatchObject({ totalRequests: 1, totalCacheHits: 0, totalErrors: 0 });
   expect(rows.slice(0, original.length)).toEqual(original);
   expect(basename(rows[original.length].path)).toBe("new-001.mp3");
-  expect(log.mock.calls[1]).toEqual([
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining("already-done.mp3 — Missing metrics.json"),
+  );
+  expect(log).toHaveBeenCalledWith(
     expect.stringContaining("already-done.mp3 — output folder already exists"),
-  ]);
+  );
 });
 
-test("only incomplete recordings are transcribed again and counted in metrics", async () => {
+test("only incomplete recordings make new requests and their old usage is replaced", async () => {
   const words = [{ word: "News.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "News.", words } }];
   const fetch = vi.fn(async () =>
-    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+    Response.json({
+      candidates: [{ finishReason: "STOP", content: { parts } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 1 },
+    }),
   );
   vi.stubGlobal("fetch", fetch);
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const sources = ["test/data/media/blue.mp4", "test/data/media/tone.mp3"];
   const transcription = { apiKey: "test", vertex: false, model: "test", cache: false };
   const original = await splitMedia(sources, "incomplete", { transcription });
-  const metrics = { totalRequests: 0 };
+  const metrics = { totalRequests: 0, totalInputTokens: 0 };
   const options = { transcription, metrics, verbose: true };
   expect(fetch).toHaveBeenCalledTimes(2);
   for (const missing of ["metadata.json", "tone-002.mp3", "transcription.txt"]) {
@@ -383,10 +434,13 @@ test("only incomplete recordings are transcribed again and counted in metrics", 
     await rm(path);
     fetch.mockClear();
     const before = metrics.totalRequests;
+    const tokens = metrics.totalInputTokens;
     expect(await splitMedia(sources, "incomplete", options)).toEqual(original);
+    expect(metrics.totalInputTokens).toBe(tokens + 20);
     expect(log).toHaveBeenCalledWith(`Reprocessing tone.mp3 — missing ${missing}.`);
     expect(await readFile(path)).not.toHaveLength(0);
     expect(await splitMedia(sources, "incomplete", options)).toEqual(original);
+    expect(metrics.totalInputTokens).toBe(tokens + 40);
     expect(fetch).toHaveBeenCalledOnce();
     expect(metrics).toMatchObject({ totalRequests: before + 1, totalErrors: 0, totalCacheHits: 0 });
   }

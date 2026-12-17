@@ -8,12 +8,13 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:378](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L378)
+Defined in: [splitMedia.ts:388](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L388)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Each source gets a folder named after the file including its extension.
 Subdirectories are preserved. The folder contains numbered parts and a
-`metadata.json` array with the rows returned for that source. By default,
+`metadata.json` array with the rows returned for that source. A separate
+`metrics.json` records usage for that source, even when `metrics` is omitted. By default,
 complete folders are restored before transcription or splitting. Missing
 metadata, a numbered part or a transcript for saved speech triggers a full
 rebuild of that source using the current settings. Unrelated files are kept.
@@ -94,9 +95,11 @@ between length and overlap. Use 0 for fixed timing.
 Pass an empty object to collect transcription totals.
 Reuse it across calls to accumulate requests, cache hits, errors, input and
 output tokens, estimated costs in USD and request time in milliseconds.
-Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
-results. Only fresh results add to `totalUncachedCost`. Missing usage counts
-as zero. Failed requests can still incur charges.
+Tokens, `totalCost` and `totalDurationMs` include original usage from cached
+responses and restored folders. Folder restores leave requests, cache hits,
+errors and `totalUncachedCost` unchanged. Only successful fresh requests add
+to `totalUncachedCost`. Missing usage counts as zero. Failed requests can
+still incur charges.
 
 #### metrics.totalCacheHits?
 

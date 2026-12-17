@@ -6,17 +6,22 @@ import { splitMedia } from "../../src/index.ts";
 
 const provider = vi.hoisted(() =>
   vi.fn<
-    (path: string) => Promise<{
-      words: { text: string; start: number; end: number }[];
-    }>
+    (path: string, options: { beforeRequest: () => void }) => Promise<ReturnType<typeof response>>
   >(),
 );
 vi.mock("@nshiab/journalism-ai", () => ({ transcribeGemini: provider }));
 
 afterEach(() => provider.mockReset());
 
-function response(text: string) {
-  return { words: [{ text, start: 10, end: 11 }] };
+function response(text: string, id = 1) {
+  return {
+    words: [{ text, start: 10, end: 11 }],
+    durationMs: id * 10,
+    fromCache: false,
+    promptTokenCount: id * 100,
+    outputTokenCount: id,
+    estimatedCost: id / 4,
+  };
 }
 
 async function longRecording() {
@@ -42,7 +47,8 @@ test("one rolling limit spans sections and files, preserving source order", asyn
   let peak = 0;
   let active = 0;
   const completion: number[] = [];
-  provider.mockImplementation(async (path) => {
+  provider.mockImplementation(async (path, { beforeRequest }) => {
+    beforeRequest();
     const id = provider.mock.calls.length;
     peak = Math.max(peak, ++active);
     if (id === 1) await first.promise;
@@ -50,9 +56,10 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     expect(existsSync(path)).toBe(true);
     completion.push(id);
     active--;
-    return response(String(id));
+    return response(String(id), id);
   });
-  const rows = await splitMedia(await longRecording(), "out", {
+  const sources = await longRecording();
+  const rows = await splitMedia(sources, "out", {
     transcription: { concurrency: 2, provider: "gemini" },
     audio: { seconds: 1200 },
   });
@@ -65,6 +72,29 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     ["blue.mp4", "3"],
     ["tone.mp3", "4"],
   ]);
+  const metrics = { totalDurationMs: 7, totalCost: 1 };
+  expect(await splitMedia(sources, "out", { metrics })).toEqual(rows);
+  expect(metrics).toEqual({
+    totalInputTokens: 1000,
+    totalOutputTokens: 10,
+    totalCost: 3.5,
+    totalDurationMs: 107,
+    totalRequests: 0,
+    totalCacheHits: 0,
+    totalErrors: 0,
+    totalUncachedCost: 0,
+  });
+  expect(provider).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(await readFile("out/a.wav/metrics.json", "utf8"))).toEqual({
+    totalRequests: 2,
+    totalCacheHits: 0,
+    totalErrors: 0,
+    totalInputTokens: 300,
+    totalOutputTokens: 3,
+    totalCost: 0.75,
+    totalUncachedCost: 0.75,
+    totalDurationMs: 30,
+  });
   const txt = await readFile("out/a.wav/transcription.txt", "utf8");
   expect(txt.match(/Speaker labels apply only to this section/g)).toHaveLength(2);
   for (const [path] of provider.mock.calls.slice(0, 3)) {

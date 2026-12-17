@@ -74,6 +74,7 @@ test("trims Markdown segments, keeps internal whitespace and skips blank text fi
   const rows = await splitMedia(["story.md", "blank.txt"], "trimmed", { text: { paragraphs: 2 } });
   expect(await readdir("trimmed/story.md")).toEqual([
     "metadata.json",
+    "metrics.json",
     "story-001.md",
     "story-002.md",
   ]);

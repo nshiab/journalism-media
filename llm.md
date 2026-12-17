@@ -39,6 +39,7 @@ data/parts/may/interview.mp3/
 ├── interview-001.mp3
 ├── interview-002.mp3
 ├── transcription.txt
+├── metrics.json
 └── metadata.json
 ```
 
@@ -167,8 +168,10 @@ throws. You can still split the recording with transcription disabled.
 
 ## Track transcription usage
 
-Pass a `metrics` object to collect totals, even when `verbose` is off. Reuse
-the same object across calls to keep a running total.
+Each source folder includes a `metrics.json` file with its own transcription
+totals, even if you omit `metrics`. Sources without transcription have zero
+usage. Pass a fresh `metrics` object to see totals for one call, or reuse
+the same object to accumulate totals across calls.
 
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
@@ -181,11 +184,11 @@ console.log(metrics);
 - `totalRequests`, `totalCacheHits` and `totalErrors` count provider requests,
   cached responses and failed transcription sections.
 - `totalInputTokens`, `totalOutputTokens` and `totalCost` include the original
-  usage of cached responses. `totalUncachedCost` estimates the cost of
+  usage of cached responses and restored folders. `totalUncachedCost` estimates the cost of
   successful fresh requests in USD. Ollama and missing usage add zero.
   Failed requests may still incur charges.
-- `totalDurationMs` adds up original request times, including cache hits.
-  Concurrent requests may overlap.
+- `totalDurationMs` adds up original request times, including cached responses
+  and restored folders. Concurrent requests may overlap.
 
 ## Resume an interrupted run
 
@@ -200,11 +203,12 @@ const parts = await splitMedia("data/raw", "data/parts", { skip: true });
 console.table(parts);
 ```
 
-For each completed folder, the function reads the
-original rows from `metadata.json`, including clip timing and plain text.
-Restoring a source skips audio preparation, provider calls, cache lookups
-and splitting. It adds nothing to usage totals. New sources are processed
-normally.
+For each completed folder, the function reads the original rows from
+`metadata.json`, including clip timing and plain text. It adds the saved
+token counts, estimated cost and duration from `metrics.json` once per
+source. Restoring a folder leaves request, cache hit and error counts and
+`totalUncachedCost` unchanged. If only `metrics.json` is missing, the rows
+are still restored and no usage is added for that source.
 
 If `metadata.json`, a numbered part or the transcript for saved speech is
 missing, `skip: true` reprocesses just that source with the current settings.
@@ -229,12 +233,13 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:378](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L378)
+Defined in: [splitMedia.ts:388](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L388)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Each source gets a folder named after the file including its extension.
 Subdirectories are preserved. The folder contains numbered parts and a
-`metadata.json` array with the rows returned for that source. By default,
+`metadata.json` array with the rows returned for that source. A separate
+`metrics.json` records usage for that source, even when `metrics` is omitted. By default,
 complete folders are restored before transcription or splitting. Missing
 metadata, a numbered part or a transcript for saved speech triggers a full
 rebuild of that source using the current settings. Unrelated files are kept.
@@ -315,9 +320,11 @@ between length and overlap. Use 0 for fixed timing.
 Pass an empty object to collect transcription totals.
 Reuse it across calls to accumulate requests, cache hits, errors, input and
 output tokens, estimated costs in USD and request time in milliseconds.
-Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
-results. Only fresh results add to `totalUncachedCost`. Missing usage counts
-as zero. Failed requests can still incur charges.
+Tokens, `totalCost` and `totalDurationMs` include original usage from cached
+responses and restored folders. Folder restores leave requests, cache hits,
+errors and `totalUncachedCost` unchanged. Only successful fresh requests add
+to `totalUncachedCost`. Missing usage counts as zero. Failed requests can
+still incur charges.
 
 ###### metrics.totalCacheHits?
 
