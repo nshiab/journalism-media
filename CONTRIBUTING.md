@@ -28,3 +28,14 @@ If `vp` is not installed globally, use `npx vp` to run the project's local versi
 
 Run `npm run all-tests` before opening a pull request. Explain the behavior
 changed and any relevant test results in your PR.
+
+## Benchmark
+
+Run `npm run benchmark` with the sample media or `npm run benchmark -- ./data`
+with a local folder. The benchmark runs three pairs of fresh splits and
+restores without transcription. It checks that the returned rows match and
+removes the temporary output after each pair.
+
+Each measurement runs in a separate Node process. The table shows elapsed
+time inside `splitMedia()` in milliseconds and peak process memory (RSS) in MiB.
+The OS may cache input files between runs.
