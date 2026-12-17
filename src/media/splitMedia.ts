@@ -100,11 +100,7 @@ async function* segments({ source, type }: MediaFile, { options, transcripts }: 
     const first = Math.max(0, await input.getFirstTimestamp(tracks));
     const last = await input.computeDuration(tracks);
     if (!Number.isFinite(last) || last <= first) throw new Error(`Invalid duration for ${source}.`);
-    let speech = transcripts.get(source);
-    if (options.transcription && audio && !speech) {
-      speech = await transcribe(input, source, options.transcription);
-      transcripts.set(source, speech);
-    }
+    const speech = transcripts.get(source);
     // A few milliseconds of MP3 encoder padding can otherwise create an extra clip.
     const padding = type === "audio" && !wav ? 0.05 : 0;
     for (const clip of clipWindows(first, last, options[type], speech, padding)) {
@@ -141,8 +137,14 @@ async function* segments({ source, type }: MediaFile, { options, transcripts }: 
 }
 
 // Check each directory component so a symlink cannot redirect output.
-async function processFiles(files: MediaFile[], root: string, plan: Plan, checkOnly: boolean) {
+async function processFiles(
+  files: MediaFile[],
+  root: string,
+  plan: Plan,
+  phase: "first" | "check" | "write",
+) {
   const { options: config } = plan;
+  const checkOnly = phase !== "write";
   const results = [];
   for (const file of files) {
     const { dir, name, ext } = parse(file.name);
@@ -168,8 +170,9 @@ async function processFiles(files: MediaFile[], root: string, plan: Plan, checkO
     }
 
     // An existing first clip is a conflict even before we pay for transcription.
-    if (checkOnly && config.transcription && (file.type === "audio" || file.type === "video")) {
+    if (phase === "first") {
       await destination(1);
+      continue;
     }
     let index = 0;
     for await (const part of segments(file, plan)) {
@@ -258,7 +261,7 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * @example
  * ```ts
  * const clips = await splitMedia("interview.mp4", "clips", {
- *   transcription: { provider: "gemini", vertex: true },
+ *   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
  *   video: { seconds: 30, overlap: 5, tolerance: 5 },
  * });
  * console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
@@ -282,7 +285,10 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
  * `project`, `location`, `credentials`). Use `ollama` to set a custom host and
  * headers. Journalism AI caches transcripts in `.journalism-cache` by default.
- * Set `cache: false` to disable this.
+ * Set `cache: false` to disable this. Set `concurrency` to a positive integer
+ * to limit simultaneous transcription requests across files and sections
+ * within this call (default 1). Results stay in source order. A failure stops
+ * new requests and waits for active requests to settle before cleanup.
  * @param options.audio Audio clip length, overlap and optional tolerance in seconds.
  * Tolerance defaults to 5 with transcription, capped at half the difference
  * between length and overlap. Use 0 for fixed timing.
@@ -308,6 +314,7 @@ export default async function splitMedia(
       | {
           provider?: "gemini" | "ollama";
           model?: string;
+          concurrency?: number;
           cache?: boolean;
           apiKey?: string;
           vertex?: boolean;
@@ -332,7 +339,13 @@ export default async function splitMedia(
     throw new Error("Ollama transcription requires a WAV file.");
   }
   const created = await mkdir(destination, { recursive: true });
+  const check = !created && !config.skip;
+  const recordings = files.filter(({ type }) => type === "audio" || type === "video");
+  if (config.transcription && recordings.length) {
+    if (check) await processFiles(recordings, destination, plan, "first");
+    await transcribe(recordings, config.transcription, plan.transcripts);
+  }
   // A conflict late in a batch must not leave earlier files half processed.
-  if (!created && !config.skip) await processFiles(files, destination, plan, true);
-  return processFiles(files, destination, plan, false);
+  if (check) await processFiles(files, destination, plan, "check");
+  return processFiles(files, destination, plan, "write");
 }

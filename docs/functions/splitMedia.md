@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:296](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L296)
+Defined in: [splitMedia.ts:302](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L302)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -99,13 +99,16 @@ between length and overlap. Use 0 for fixed timing.
 
 #### transcription?
 
-`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
 
 Set to `true` to use environment settings or pass
 a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
 `project`, `location`, `credentials`). Use `ollama` to set a custom host and
 headers. Journalism AI caches transcripts in `.journalism-cache` by default.
-Set `cache: false` to disable this.
+Set `cache: false` to disable this. Set `concurrency` to a positive integer
+to limit simultaneous transcription requests across files and sections
+within this call (default 1). Results stay in source order. A failure stops
+new requests and waits for active requests to settle before cleanup.
 
 #### video?
 
@@ -157,7 +160,7 @@ console.log(parts.map((part) => part.path));
 
 ```ts
 const clips = await splitMedia("interview.mp4", "clips", {
-  transcription: { provider: "gemini", vertex: true },
+  transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
 console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));

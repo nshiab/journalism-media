@@ -70,7 +70,7 @@ package and set `AI_TRANSCRIPTION_MODEL` to a transcription model.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const clips = await splitMedia("interview.mp4", "clips", {
-  transcription: { provider: "gemini", vertex: true },
+  transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
 console.table(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
@@ -84,12 +84,19 @@ the provider comes from `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`,
 then defaults to Gemini.
 
 For audio over 15 minutes, the library transcribes overlapping sections of
-roughly ten minutes, one at a time. For example, a 20-minute interview uses
+roughly ten minutes. For example, a 20-minute interview uses
 two requests covering 0–602.5 and 597.5–1200 seconds. The library matches
 speech in the shared five seconds and restores timestamps relative to the
 original recording. Temporary audio files are removed after each request.
 Journalism AI caches transcripts in `.journalism-cache` unless you set
 `transcription.cache` to `false`.
+
+`transcription.concurrency` limits simultaneous requests across all files
+and sections in one `splitMedia()` call. It defaults to 1. With a limit of 3,
+three short interviews or three sections of a longer interview can run
+together. Each completed request frees a slot. Results stay in source order.
+If a request fails, the library stops starting requests and waits for active
+ones to finish before reporting the error. Clip writing stays sequential.
 
 The splitter looks up to five seconds either side of the target for a sentence
 ending, then a pause, then a word or segment ending. Use `audio.tolerance` or

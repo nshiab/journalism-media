@@ -74,7 +74,7 @@ package and set `AI_TRANSCRIPTION_MODEL` to a transcription model.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const clips = await splitMedia("interview.mp4", "clips", {
-  transcription: { provider: "gemini", vertex: true },
+  transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
 console.table(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
@@ -88,12 +88,19 @@ the provider comes from `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`,
 then defaults to Gemini.
 
 For audio over 15 minutes, the library transcribes overlapping sections of
-roughly ten minutes, one at a time. For example, a 20-minute interview uses
+roughly ten minutes. For example, a 20-minute interview uses
 two requests covering 0–602.5 and 597.5–1200 seconds. The library matches
 speech in the shared five seconds and restores timestamps relative to the
 original recording. Temporary audio files are removed after each request.
 Journalism AI caches transcripts in `.journalism-cache` unless you set
 `transcription.cache` to `false`.
+
+`transcription.concurrency` limits simultaneous requests across all files
+and sections in one `splitMedia()` call. It defaults to 1. With a limit of 3,
+three short interviews or three sections of a longer interview can run
+together. Each completed request frees a slot. Results stay in source order.
+If a request fails, the library stops starting requests and waits for active
+ones to finish before reporting the error. Clip writing stays sequential.
 
 The splitter looks up to five seconds either side of the target for a sentence
 ending, then a pause, then a word or segment ending. Use `audio.tolerance` or
@@ -140,7 +147,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:296](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L296)
+Defined in: [splitMedia.ts:302](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L302)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -231,13 +238,16 @@ between length and overlap. Use 0 for fixed timing.
 
 ###### transcription?
 
-`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
 
 Set to `true` to use environment settings or pass
 a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
 `project`, `location`, `credentials`). Use `ollama` to set a custom host and
 headers. Journalism AI caches transcripts in `.journalism-cache` by default.
-Set `cache: false` to disable this.
+Set `cache: false` to disable this. Set `concurrency` to a positive integer
+to limit simultaneous transcription requests across files and sections
+within this call (default 1). Results stay in source order. A failure stops
+new requests and waits for active requests to settle before cleanup.
 
 ###### video?
 
@@ -289,7 +299,7 @@ console.log(parts.map((part) => part.path));
 
 ```ts
 const clips = await splitMedia("interview.mp4", "clips", {
-  transcription: { provider: "gemini", vertex: true },
+  transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
 console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));

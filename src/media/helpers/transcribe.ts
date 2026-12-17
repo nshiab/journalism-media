@@ -1,4 +1,7 @@
-import type { Input } from "mediabunny";
+import { mkdtempDisposable, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { MediaFile } from "./mediaFiles.ts";
 import { z } from "zod";
 import transcriptionAudio from "./transcriptionAudio.ts";
 
@@ -7,6 +10,7 @@ const providerName = z.enum(["gemini", "ollama"]);
 export const transcriptionOptions = z.strictObject({
   provider: providerName.optional(),
   model: z.string().min(1).optional(),
+  concurrency: z.int().positive().optional(),
   cache: z.boolean().optional(),
   apiKey: z.string().optional(),
   vertex: z.boolean().optional(),
@@ -74,41 +78,92 @@ function joinWindow(timeline: TimedText[], next: TimedText[], start: number, pre
   for (let i = resume; i < next.length; i++) timeline.push(next[i]);
 }
 
+type Section = { start: number; end: number; units: TimedText[] };
+
 export default async function transcribe(
-  input: Input,
-  source: string,
+  files: MediaFile[],
   options: Options & { provider: "gemini" | "ollama" },
+  transcripts: Map<string, TimedText[]>,
 ) {
-  const { provider, ...settings } = options;
+  const { provider, concurrency = 1, ...settings } = options;
   const ai = await import("@nshiab/journalism-ai").catch((error: unknown) => {
     throw new Error("Install @nshiab/journalism-ai to enable transcription.", { cause: error });
   });
-  const timeline: TimedText[] = [];
-  let previousEnd = 0;
-  for await (const window of transcriptionAudio(input, source)) {
-    let units: TimedText[];
+  const media = await import("mediabunny");
+  const active = new Set<Promise<void>>();
+  let failure: { error: unknown } | undefined;
+  const sections = new Map<string, Section[]>();
+  await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
+
+  async function request(source: string, path: string, section: Section) {
     try {
-      units =
+      const units =
         provider === "ollama"
-          ? (await ai.transcribeOllama(window.path, settings)).segments
-          : (await ai.transcribeGemini(window.path, settings)).words;
+          ? (await ai.transcribeOllama(path, settings)).segments
+          : (await ai.transcribeGemini(path, settings)).words;
+      section.units = units
+        .map(({ text, start, end }) => ({
+          text,
+          start: start + section.start,
+          end: end + section.start,
+        }))
+        .sort((a, b) => a.start - b.start);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(
-        `Transcription failed for ${source} (${window.start}–${window.end}s): ${message}`,
-        { cause },
-      );
+      // Stop scheduling immediately, even while this section's file is being removed.
+      failure ??= {
+        error: new Error(
+          `Transcription failed for ${source} (${section.start}–${section.end}s): ${message}`,
+          { cause },
+        ),
+      };
+    } finally {
+      if (path !== source) await rm(path);
     }
-    const next = units
-      .map(({ text, start, end }) => ({
-        text,
-        start: start + window.start,
-        end: end + window.start,
-      }))
-      .sort((a, b) => a.start - b.start);
-    if (!previousEnd) timeline.push(...next);
-    else joinWindow(timeline, next, window.start, previousEnd);
-    previousEnd = window.end;
   }
-  return timeline;
+
+  // Prepare one section at a time. A free slot can take the next section of
+  // this recording or the first section of another file.
+  try {
+    recordings: for (const file of files) {
+      if (failure) break;
+      const { source, type } = file;
+      using input = new media.Input({
+        source: new media.FilePathSource(source),
+        formats: type === "video" ? [media.MP4] : [media.MP3, media.WAVE],
+      });
+      if (type === "video" && !(await input.getPrimaryVideoTrack())) {
+        throw new Error(`Missing video track in ${source}.`);
+      }
+      const parts: Section[] = [];
+      sections.set(source, parts);
+      if (type === "video" && !(await input.getPrimaryAudioTrack())) continue;
+      for await (const { path, start, end } of transcriptionAudio(input, source, directory.path)) {
+        if (failure) break recordings;
+        const section: Section = { start, end, units: [] };
+        parts.push(section);
+        const task = request(source, path, section)
+          .catch((error: unknown) => {
+            failure ??= { error };
+          })
+          .finally(() => active.delete(task));
+        active.add(task);
+        if (active.size >= concurrency) await Promise.race(active);
+        if (failure) break recordings;
+      }
+    }
+  } catch (error) {
+    failure ??= { error };
+  }
+  await Promise.all(active);
+  if (failure) throw failure.error;
+
+  // Requests may finish out of order. Join only in source order.
+  for (const [source, parts] of sections) {
+    const timeline = parts[0]?.units ?? [];
+    for (let i = 1; i < parts.length; i++) {
+      joinWindow(timeline, parts[i].units, parts[i].start, parts[i - 1].end);
+    }
+    transcripts.set(source, timeline);
+  }
 }

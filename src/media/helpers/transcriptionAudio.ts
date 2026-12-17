@@ -1,10 +1,8 @@
-import { mkdtempDisposable } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { Input } from "mediabunny";
 
-// Each temporary recording is available only until the caller advances or closes the iterator.
-export default async function* transcriptionAudio(input: Input, source: string) {
+// The request pool owns the temporary directory and deletes each file after use.
+export default async function* transcriptionAudio(input: Input, source: string, directory: string) {
   const audio = await input.getPrimaryAudioTrack();
   if (!audio) throw new Error(`Missing audio track in ${source}.`);
   const first = Math.max(0, await audio.getFirstTimestamp());
@@ -32,16 +30,13 @@ export default async function* transcriptionAudio(input: Input, source: string) 
     // Split evenly, adding half of the five-second overlap on either side.
     const start = i === 0 ? first : first + i * window - 2.5;
     const end = i === count - 1 ? last : first + (i + 1) * window + 2.5;
-    await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
     const format = mp3
       ? new media.Mp3OutputFormat()
       : codec === "aac"
         ? new media.Mp4OutputFormat()
         : new media.WavOutputFormat();
-    const path = join(
-      directory.path,
-      codec === "aac" ? "audio.m4a" : "audio" + format.fileExtension,
-    );
+    const extension = codec === "aac" ? ".m4a" : format.fileExtension;
+    const path = join(directory, crypto.randomUUID() + extension);
     const output = new media.Output({ format, target: new media.FilePathTarget(path) });
     const conversion = await media.Conversion.init({
       input,

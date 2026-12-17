@@ -1,9 +1,14 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { dirname, extname } from "node:path";
 import { EncodedPacketSink, FilePathSource, Input, MP3, MP4, WAVE } from "mediabunny";
 import { expect, test, vi } from "vite-plus/test";
-import transcriptionAudio from "../../../src/media/helpers/transcriptionAudio.ts";
+import prepareAudio from "../../../src/media/helpers/transcriptionAudio.ts";
+
+async function* transcriptionAudio(input: Input, source: string) {
+  await using directory = await mkdtempDisposable("audio-");
+  yield* prepareAudio(input, source, directory.path);
+}
 
 const video = "test/data/media/blue.mp4";
 const music = "test/data/media/tone.mp3";
