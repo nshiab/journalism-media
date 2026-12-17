@@ -178,7 +178,7 @@ async function processFiles(
       await destination(1);
       continue;
     }
-    const label = `[${position + 1}/${files.length}] ${file.name}`;
+    const label = `[File ${position + 1} of ${files.length}] ${file.name}`;
     if (log) console.log(`${label} — Splitting`);
     let index = 0;
     let kept = 0;
@@ -204,13 +204,17 @@ async function processFiles(
     if (!checkOnly) plan.transcripts.delete(file.source);
     if (log) {
       skipped += kept;
-      console.log(`${label} — Created ${index - kept}, skipped ${kept}`);
+      const unit = file.type === "video" || file.type === "audio" ? "clip" : "output file";
+      const created = index - kept;
+      console.log(
+        `${label} — ${created} ${unit}${created === 1 ? "" : "s"} created, ${kept} skipped`,
+      );
     }
   }
   if (log) {
     const seconds = ((performance.now() - plan.started) / 1000).toFixed(2);
     console.log(
-      `Finished in ${seconds}s. Output files created ${results.length - skipped}, skipped ${skipped}.`,
+      `Finished in ${seconds}s. ${results.length - skipped} output file${results.length - skipped === 1 ? "" : "s"} created, ${skipped} skipped.`,
     );
   }
   return results;
@@ -300,8 +304,8 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
  * Set `skip` to keep existing output files instead of throwing (default false).
- * @param options.verbose Log the file count, transcription progress, and parts
- * created or skipped for each file. Defaults to `false`. Logs include filenames
+ * @param options.verbose Log source files, transcription status, provider requests,
+ * cache hits and output files created or skipped. Defaults to `false`. Logs include filenames
  * but omit transcript text and provider credentials.
  * @param options.transcription Set to `true` to use environment settings or pass
  * a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
@@ -353,7 +357,7 @@ export default async function splitMedia(
   const config = settings.parse(options);
   const { destination, files } = await mediaFiles(source, output);
   if (config.verbose)
-    console.log(`Found ${files.length} ${files.length === 1 ? "file" : "files"}.`);
+    console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
   const plan: Plan = { options: config, transcripts: new Map(), started };
   if (
     config.transcription?.provider === "ollama" &&
@@ -370,6 +374,10 @@ export default async function splitMedia(
   if (config.transcription && recordings.length) {
     if (check) await processFiles(recordings, destination, plan, "first");
     await transcribe(recordings, config.transcription, plan.transcripts, config.verbose);
+  } else if (config.verbose) {
+    console.log(
+      config.transcription ? "No audio or video files to transcribe." : "Transcription disabled.",
+    );
   }
   // A conflict late in a batch must not leave earlier files half processed.
   if (check) await processFiles(files, destination, plan, "check");

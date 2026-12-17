@@ -52,11 +52,14 @@ requested window. Leave a margin when a downstream service limits clip length.
 const parts = await splitMedia("data/raw", "data/parts", { verbose: true });
 ```
 
-By default, `splitMedia()` runs quietly. Set `verbose: true` to see the file
-count, relative filenames, parts created or skipped, and elapsed time.
-With transcription enabled, each section is labeled with its filename and
-section number so concurrent requests are easy to follow. The log identifies
-cache hits and failed sections without printing transcript text or credentials.
+By default, `splitMedia()` runs quietly. Set `verbose: true` to follow
+transcription and splitting. The transcription summary counts provider
+requests and cache hits separately. Each section is labeled with its source
+filename. The log omits transcript text and credentials.
+
+During splitting, `[File 1 of 2]` identifies the first of two source files.
+A single transcription request can supply the text for several output clips.
+The final summary counts output files created and skipped.
 
 ## Customize the split
 
@@ -159,7 +162,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:324](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L324)
+Defined in: [splitMedia.ts:328](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L328)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -265,8 +268,8 @@ new requests and waits for active requests to settle before cleanup.
 
 `boolean`
 
-Log the file count, transcription progress, and parts
-created or skipped for each file. Defaults to `false`. Logs include filenames
+Log source files, transcription status, provider requests,
+cache hits and output files created or skipped. Defaults to `false`. Logs include filenames
 but omit transcript text and provider credentials.
 
 ###### video?

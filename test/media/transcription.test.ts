@@ -1,4 +1,4 @@
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { BufferSource, Input, MP4, WAVE } from "mediabunny";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -105,16 +105,18 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   await expect(splitMedia("long.wav", "audio", options)).rejects.toThrow(/503/);
   expect(lengths).toEqual([602.5, 602.5]);
   expect(await readdir("audio")).toEqual([]);
-  expect(log).toHaveBeenLastCalledWith("long.wav — Section 2/2 — Failed");
+  expect(log).toHaveBeenLastCalledWith("long.wav — Section 2 of 2 — Transcription failed");
   log.mockClear();
   const rows = await splitMedia("long.wav", "audio", options);
-  expect(log.mock.calls.slice(0, 6)).toEqual([
-    ["Found 1 file."],
-    ["long.wav — Preparing audio for Ollama"],
-    ["long.wav — Section 1/2 — Started"],
-    ["long.wav — Section 1/2 — Loaded from cache"],
-    ["long.wav — Section 2/2 — Started"],
-    ["long.wav — Section 2/2 — Completed"],
+  expect(log.mock.calls.slice(0, 8)).toEqual([
+    ["Found 1 source file."],
+    ["Transcription enabled (Ollama)."],
+    ["long.wav — Preparing audio"],
+    ["long.wav — Section 1 of 2 — Transcript loaded from cache"],
+    ["long.wav — Section 2 of 2 — Transcribing with Ollama"],
+    ["long.wav — Section 2 of 2 — Transcribed"],
+    ["Transcription complete. 1 Ollama request, 1 cache hit."],
+    ["[File 1 of 1] long.wav — Splitting"],
   ]);
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing|test-model/);
   expect(lengths).toEqual([602.5, 602.5, 602.5]);
@@ -127,7 +129,13 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     expect(row.end).toBeGreaterThanOrEqual(600.2);
   }
   expect(rows.at(-1)).toMatchObject({ end: 1200, transcript: "Closing." });
-  expect(await splitMedia("long.wav", "audio", { transcription: true, skip: true })).toEqual(rows);
+  log.mockClear();
+  expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(rows);
+  expect(log).toHaveBeenCalledWith("Transcription complete. 0 Ollama requests, 2 cache hits.");
+  expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Transcribing with"));
+  expect(log).toHaveBeenCalledWith(
+    `[File 1 of 1] long.wav — 0 clips created, ${rows.length} skipped`,
+  );
   expect(lengths).toHaveLength(3);
 });
 
@@ -168,4 +176,41 @@ test("rejects conflicting provider settings before sending audio", async () => {
       transcription: { provider: "ollama", credentials: "vertex.json" },
     }),
   ).rejects.toThrow(/only one provider/);
+});
+
+test("distinguishes one transcription request from five video clips and a text file", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const words = [{ word: "Private.", startOffset: "1s", endOffset: "2s" }];
+  const parts = [{ audioTranscription: { text: "Private.", words } }];
+  const fetch = vi.fn(async () =>
+    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await copyFile("test/data/media/blue.mp4", "interview.mp4");
+  await writeFile("notes.txt", "Private notes");
+  await splitMedia(["interview.mp4", "notes.txt"], "mixed", {
+    verbose: true,
+    transcription: {
+      apiKey: "private-key",
+      vertex: false,
+      model: "gemini-transcribe-1",
+      cache: false,
+    },
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(log.mock.calls.slice(0, -1)).toEqual([
+    ["Found 2 source files."],
+    ["Transcription enabled (Gemini)."],
+    ["interview.mp4 — Preparing audio"],
+    ["interview.mp4 — Section 1 of 1 — Transcribing with Gemini"],
+    ["interview.mp4 — Section 1 of 1 — Transcribed"],
+    ["Transcription complete. 1 Gemini request, 0 cache hits."],
+    ["[File 1 of 2] interview.mp4 — Splitting"],
+    ["[File 1 of 2] interview.mp4 — 5 clips created, 0 skipped"],
+    ["[File 2 of 2] notes.txt — Splitting"],
+    ["[File 2 of 2] notes.txt — 1 output file created, 0 skipped"],
+  ]);
+  expect(log).toHaveBeenLastCalledWith(
+    expect.stringContaining("6 output files created, 0 skipped."),
+  );
 });

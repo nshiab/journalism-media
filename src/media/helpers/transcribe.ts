@@ -87,6 +87,10 @@ export default async function transcribe(
   verbose: boolean,
 ) {
   const { provider, concurrency = 1, ...settings } = options;
+  const name = provider === "gemini" ? "Gemini" : "Ollama";
+  let requests = 0;
+  let cacheHits = 0;
+  if (verbose) console.log(`Transcription enabled (${name}).`);
   const ai = await import("@nshiab/journalism-ai").catch((error: unknown) => {
     throw new Error("Install @nshiab/journalism-ai to enable transcription.", { cause: error });
   });
@@ -97,12 +101,20 @@ export default async function transcribe(
   await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
 
   async function request(source: string, path: string, section: Section, label: string) {
-    if (verbose) console.log(`${label} — Started`);
+    const requestOptions = verbose
+      ? {
+          ...settings,
+          beforeRequest() {
+            requests++;
+            console.log(`${label} — Transcribing with ${name}`);
+          },
+        }
+      : settings;
     try {
       const result =
         provider === "ollama"
-          ? await ai.transcribeOllama(path, settings)
-          : await ai.transcribeGemini(path, settings);
+          ? await ai.transcribeOllama(path, requestOptions)
+          : await ai.transcribeGemini(path, requestOptions);
       const units = "segments" in result ? result.segments : result.words;
       section.units = units
         .map(({ text, start, end }) => ({
@@ -111,10 +123,14 @@ export default async function transcribe(
           end: end + section.start,
         }))
         .sort((a, b) => a.start - b.start);
-      if (verbose)
-        console.log(`${label} — ${result.fromCache ? "Loaded from cache" : "Completed"}`);
+      if (verbose) {
+        if (result.fromCache) cacheHits++;
+        console.log(
+          `${label} — ${result.fromCache ? "Transcript loaded from cache" : "Transcribed"}`,
+        );
+      }
     } catch (cause) {
-      if (verbose) console.log(`${label} — Failed`);
+      if (verbose) console.log(`${label} — Transcription failed`);
       const message = cause instanceof Error ? cause.message : String(cause);
       // Stop scheduling immediately, even while this section's file is being removed.
       failure ??= {
@@ -147,10 +163,7 @@ export default async function transcribe(
         if (verbose) console.log(`${file.name} — No audio track, skipping transcription`);
         continue;
       }
-      if (verbose)
-        console.log(
-          `${file.name} — Preparing audio for ${provider === "gemini" ? "Gemini" : "Ollama"}`,
-        );
+      if (verbose) console.log(`${file.name} — Preparing audio`);
       for await (const { path, start, end, count } of transcriptionAudio(
         input,
         source,
@@ -159,7 +172,7 @@ export default async function transcribe(
         if (failure) break recordings;
         const section: Section = { start, end, units: [] };
         parts.push(section);
-        const label = `${file.name} — Section ${parts.length}/${count}`;
+        const label = `${file.name} — Section ${parts.length} of ${count}`;
         const task = request(source, path, section, label)
           .catch((error: unknown) => {
             failure ??= { error };
@@ -183,5 +196,10 @@ export default async function transcribe(
       joinWindow(timeline, parts[i].units, parts[i].start, parts[i - 1].end);
     }
     transcripts.set(source, timeline);
+  }
+  if (verbose) {
+    console.log(
+      `Transcription complete. ${requests} ${name} ${requests === 1 ? "request" : "requests"}, ${cacheHits} cache ${cacheHits === 1 ? "hit" : "hits"}.`,
+    );
   }
 }

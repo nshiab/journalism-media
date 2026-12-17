@@ -243,20 +243,21 @@ test("verbose reports file and part counts once without exposing contents or cha
     const options = { text: { words: 1 }, verbose: true };
     const parts = await splitMedia("archive", "output", options);
     expect(log.mock.calls.slice(0, -1)).toEqual([
-      ["Found 2 files."],
-      [`[1/2] ${join("may", "notes.txt")} — Splitting`],
-      [`[1/2] ${join("may", "notes.txt")} — Created 2, skipped 0`],
-      ["[2/2] report.md — Splitting"],
-      ["[2/2] report.md — Created 2, skipped 0"],
+      ["Found 2 source files."],
+      ["Transcription disabled."],
+      [`[File 1 of 2] ${join("may", "notes.txt")} — Splitting`],
+      [`[File 1 of 2] ${join("may", "notes.txt")} — 2 output files created, 0 skipped`],
+      ["[File 2 of 2] report.md — Splitting"],
+      ["[File 2 of 2] report.md — 2 output files created, 0 skipped"],
     ]);
     expect(log).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^Finished in [\d.]+s\. Output files created 4, skipped 0\.$/),
+      expect.stringMatching(/^Finished in [\d.]+s\. 4 output files created, 0 skipped\.$/),
     );
     log.mockClear();
     await rm(parts[0].path);
     expect(await splitMedia("archive", "output", { ...options, skip: true })).toEqual(parts);
     expect(log).toHaveBeenLastCalledWith(
-      expect.stringContaining("Output files created 1, skipped 3."),
+      expect.stringContaining("1 output file created, 3 skipped."),
     );
     log.mockClear();
     expect(
