@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { BufferSource, Input, MP4, WAVE } from "mediabunny";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -213,7 +213,10 @@ test("checks for existing clips before sending audio and never transcribes twice
   const source = "test/data/media/tone.mp3";
   const rows = await splitMedia(source, "existing", options);
   expect(rows[0]).toMatchObject({ end: 27, transcription: "Report." });
-  await expect(splitMedia(source, "existing", options)).rejects.toThrow(/already exists/);
+  await expect(splitMedia(source, "existing", { ...options, skip: false })).rejects.toThrow(
+    /already exists/,
+  );
+  expect(await splitMedia(source, "existing", options)).toEqual(rows);
   expect(fetch).toHaveBeenCalledOnce();
 });
 
@@ -361,17 +364,32 @@ test("restores nested metadata before processing new recordings", async () => {
   ]);
 });
 
-test("missing metadata fails before any new request", async () => {
-  await mkdir("incomplete/tone.mp3", { recursive: true });
-  const fetch = vi.fn();
+test("only incomplete recordings are transcribed again and counted in metrics", async () => {
+  const words = [{ word: "News.", startOffset: "1s", endOffset: "2s" }];
+  const parts = [{ audioTranscription: { text: "News.", words } }];
+  const fetch = vi.fn(async () =>
+    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+  );
   vi.stubGlobal("fetch", fetch);
-  await expect(
-    splitMedia(["test/data/media/blue.mp4", "test/data/media/tone.mp3"], "incomplete", {
-      transcription: true,
-      skip: true,
-    }),
-  ).rejects.toThrow(/metadata.json/);
-  expect(fetch).not.toHaveBeenCalled();
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const sources = ["test/data/media/blue.mp4", "test/data/media/tone.mp3"];
+  const transcription = { apiKey: "test", vertex: false, model: "test", cache: false };
+  const original = await splitMedia(sources, "incomplete", { transcription });
+  const metrics = { totalRequests: 0 };
+  const options = { transcription, metrics, verbose: true };
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const missing of ["metadata.json", "tone-002.mp3", "transcription.txt"]) {
+    const path = "incomplete/tone.mp3/" + missing;
+    await rm(path);
+    fetch.mockClear();
+    const before = metrics.totalRequests;
+    expect(await splitMedia(sources, "incomplete", options)).toEqual(original);
+    expect(log).toHaveBeenCalledWith(`Reprocessing tone.mp3 — missing ${missing}.`);
+    expect(await readFile(path)).not.toHaveLength(0);
+    expect(await splitMedia(sources, "incomplete", options)).toEqual(original);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(metrics).toMatchObject({ totalRequests: before + 1, totalErrors: 0, totalCacheHits: 0 });
+  }
 });
 
 test("one hour has six speaker warnings, independent speaker labels and continuous timestamps", async () => {

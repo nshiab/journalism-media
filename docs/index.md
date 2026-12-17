@@ -189,8 +189,9 @@ console.log(metrics);
 
 ## Resume an interrupted run
 
-By default (`skip: false`), an existing source folder causes an error before
-transcription or writing. Unrelated files can stay in the output directory.
+By default (`skip: true`), `splitMedia()` reuses completed folders and
+reprocesses incomplete ones. Set `skip: false` to throw if a source folder
+already exists, before transcription or writing.
 
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
@@ -199,14 +200,17 @@ const parts = await splitMedia("data/raw", "data/parts", { skip: true });
 console.table(parts);
 ```
 
-With `skip: true`, completed folders are reused. The function reads the
+For each completed folder, the function reads the
 original rows from `metadata.json`, including clip timing and plain text.
 Restoring a source skips audio preparation, provider calls, cache lookups
 and splitting. It adds nothing to usage totals. New sources are processed
 normally.
 
-Each folder is published after all its parts and metadata are ready.
-Restoring a folder with invalid metadata or missing parts throws an error.
+If `metadata.json`, a numbered part or the transcript for saved speech is
+missing, `skip: true` reprocesses just that source with the current settings.
+This can incur new transcription charges. Replacement parts are prepared
+before updating the folder. Unrelated files are kept and `metadata.json` is
+written last. Invalid or mismatched metadata still causes an error.
 Use a fresh output directory when changing source files or settings.
 
 ## Documentation

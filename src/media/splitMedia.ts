@@ -1,4 +1,12 @@
-import { mkdir, mkdtempDisposable, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, extname, join, parse, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
@@ -48,7 +56,7 @@ const settings = z.strictObject({
     }),
   metrics: transcriptionMetrics.optional(),
   verbose: z.boolean().default(false),
-  skip: z.boolean().default(false),
+  skip: z.boolean().default(true),
 });
 
 const metadata = z.array(
@@ -175,11 +183,19 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
 }
 
 async function restore(file: MediaFile, directory: string) {
+  const outputs = new Set<string>();
+  const recording = file.type === "audio" || file.type === "video";
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const name = entry.name;
+    const index = Number(parse(name).name.match(/-(\d+)$/)?.[1]);
+    const numbered = Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
+    if (!numbered && name !== "metadata.json" && !(recording && name === "transcription.txt"))
+      continue;
+    if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
+    outputs.add(name);
+  }
   const path = join(directory, "metadata.json");
-  if (!(await fileInfo(path))?.isFile())
-    throw new Error(
-      `Missing or unsafe metadata.json in ${directory}. Use a fresh output directory.`,
-    );
+  if (!outputs.has("metadata.json")) return { outputs, missing: "metadata.json" };
   const rows = metadata.parse(JSON.parse(await readFile(path, "utf8")));
   for (const [i, row] of rows.entries()) {
     const expected = join(directory, partName(file, i + 1));
@@ -190,10 +206,14 @@ async function restore(file: MediaFile, directory: string) {
       row.type !== file.type
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
-    if (!(await fileInfo(expected))?.isFile())
-      throw new Error(`Missing or unsafe part: ${expected}. Use a fresh output directory.`);
   }
-  return rows;
+  for (const row of rows) {
+    const name = partName(file, row.index);
+    if (!outputs.has(name)) return { outputs, missing: name };
+  }
+  if (rows.some((row) => row.transcription != null) && !outputs.has("transcription.txt"))
+    return { outputs, missing: "transcription.txt" };
+  return { rows };
 }
 
 // Publish each source folder only after all parts and metadata are complete.
@@ -202,6 +222,7 @@ async function writeSource(
   root: string,
   config: z.output<typeof settings>,
   transcript?: Transcript,
+  previous?: Set<string>,
 ) {
   const directory = await outputFolder(root, file, true);
   await using temporary = await mkdtempDisposable(join(dirname(directory), ".parts-"));
@@ -228,7 +249,19 @@ async function writeSource(
     await writeFile(join(temporary.path, "transcription.txt"), formatTranscription(transcript));
   }
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
-  await rename(temporary.path, directory);
+  if (!previous) {
+    await rename(temporary.path, directory);
+  } else {
+    // Metadata marks a complete run. Publish it last so an interrupted repair is retried.
+    if (previous.delete("metadata.json")) await unlink(join(directory, "metadata.json"));
+    for (const name of await readdir(temporary.path)) {
+      if (name === "metadata.json") continue;
+      await rename(join(temporary.path, name), join(directory, name));
+      previous.delete(name);
+    }
+    for (const name of previous) await unlink(join(directory, name));
+    await rename(join(temporary.path, "metadata.json"), join(directory, "metadata.json"));
+  }
   return rows;
 }
 
@@ -236,10 +269,11 @@ async function writeSource(
  * Split local video, audio, PDFs and UTF-8 text into files for later processing.
  * Each source gets a folder named after the file including its extension.
  * Subdirectories are preserved. The folder contains numbered parts and a
- * `metadata.json` array with the rows returned for that source. Existing source
- * folders cause an error by default. Set `skip: true` to restore their rows
- * before transcription or splitting. Use a fresh output directory if inputs
- * or settings change. Missing metadata or parts cause an error on restore.
+ * `metadata.json` array with the rows returned for that source. By default,
+ * complete folders are restored before transcription or splitting. Missing
+ * metadata, a numbered part or a transcript for saved speech triggers a full
+ * rebuild of that source using the current settings. Unrelated files are kept.
+ * Use a fresh output directory if inputs or settings change.
  *
  * Text segments have leading and trailing whitespace removed. Internal spacing
  * and line breaks are preserved. Blank text files produce no parts.
@@ -310,7 +344,8 @@ async function writeSource(
  * 5 seconds of overlap. PDFs default to one page. Text targets 500 whitespace-separated
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
- * Set `skip` to load saved rows from existing source folders (default false).
+ * `skip` defaults to `true`. Set it to `false` to throw when a source folder
+ * already exists, before any transcription requests or new parts are written.
  * @param options.metrics Pass an empty object to collect transcription totals.
  * Reuse it across calls to accumulate requests, cache hits, errors, input and
  * output tokens, estimated costs in USD and request time in milliseconds.
@@ -388,6 +423,7 @@ export default async function splitMedia(
   if (config.verbose)
     console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
   const restored = new Map<string, Rows>();
+  const repairs = new Map<string, Set<string>>();
   const transcripts = new Map<string, Transcript>();
   const created = await mkdir(destination, { recursive: true });
   // Resolve the whole batch before sending audio or creating new parts.
@@ -399,7 +435,12 @@ export default async function splitMedia(
         throw new Error(
           `Output directory ${directory} already exists. Set skip: true to load saved parts or choose another output directory.`,
         );
-      const rows = await restore(file, directory);
+      const { rows, outputs, missing } = await restore(file, directory);
+      if (!rows) {
+        repairs.set(file.source, outputs);
+        if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${missing}.`);
+        continue;
+      }
       restored.set(file.source, rows);
       if (config.verbose)
         console.log(
@@ -434,7 +475,14 @@ export default async function splitMedia(
     const saved = restored.get(file.source);
     if (config.verbose && !saved) console.log(`${label} — Splitting`);
     const rows =
-      saved ?? (await writeSource(file, destination, config, transcripts.get(file.source)));
+      saved ??
+      (await writeSource(
+        file,
+        destination,
+        config,
+        transcripts.get(file.source),
+        repairs.get(file.source),
+      ));
     transcripts.delete(file.source);
     for (const row of rows) results.push(row);
     if (saved) skipped += rows.length;

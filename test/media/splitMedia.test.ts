@@ -37,7 +37,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
   expect(await splitMedia("folder/*", "shallow")).toHaveLength(1);
 });
 
-test("rejects a later conflict before writing any new parts unless skip is true", async () => {
+test("skip defaults to true and explicit false rejects a later conflict before writing", async () => {
   await writeFile("a-first.txt", "first");
   await writeFile("notes.txt", "\uFEFFOne two\n\nthree four five.");
   const sources = ["a-first.txt", "notes.txt"];
@@ -48,22 +48,23 @@ test("rejects a later conflict before writing any new parts unless skip is true"
   expect(await readFile(b.path, "utf8")).toBe("three four five.");
   await writeFile(b.path, "edited");
   await writeFile("notes-out/unrelated", "old");
-  await expect(splitMedia(sources, "notes-out", { text })).rejects.toThrow(
+  await expect(splitMedia(sources, "notes-out", { text, skip: false })).rejects.toThrow(
     /notes\.txt.*already exists.*skip: true/,
   );
-  await expect(splitMedia(sources, "notes-out", { text, skip: false })).rejects.toThrow(
-    /already exists/,
-  );
   expect(await readdir("notes-out")).toEqual(["notes.txt", "unrelated"]);
-  const rows = await splitMedia(sources, "notes-out", { text, skip: true });
+  const rows = await splitMedia(sources, "notes-out", { text });
   expect(rows.map((row) => row.words)).toEqual([1, 2, 3]);
   expect(rows.slice(1)).toEqual(saved);
   expect(await readFile(rows[0].path, "utf8")).toBe("first");
   expect(await readFile(b.path, "utf8")).toBe("edited");
   await rm(a.path);
-  await expect(splitMedia(sources, "notes-out", { text, skip: true })).rejects.toThrow(
-    /Missing or unsafe part/,
-  );
+  await writeFile("notes-out/notes.txt/keep.txt", "keep");
+  await writeFile("notes-out/notes.txt/notes-003.txt", "old part");
+  expect(await splitMedia(sources, "notes-out", { text })).toEqual(rows);
+  expect(await readFile(a.path, "utf8")).toBe("One two");
+  expect(await readFile(b.path, "utf8")).toBe("three four five.");
+  expect(await readFile("notes-out/notes.txt/keep.txt", "utf8")).toBe("keep");
+  expect(await readdir("notes-out/notes.txt")).not.toContain("notes-003.txt");
   expect(await readFile("notes-out/unrelated", "utf8")).toBe("old");
 });
 
@@ -279,4 +280,17 @@ test("verbose reports file and part counts once without exposing contents or cha
   } finally {
     log.mockRestore();
   }
+});
+
+test("a failed rebuild preserves existing parts and unsafe output paths still fail", async () => {
+  await writeFile("draft.txt", "Original");
+  const [part] = await splitMedia("draft.txt", "drafts");
+  const metadata = "drafts/draft.txt/metadata.json";
+  await rm(metadata);
+  await writeFile("draft.txt", new Uint8Array([0xff]));
+  await expect(splitMedia("draft.txt", "drafts")).rejects.toThrow();
+  expect(await readFile(part.path, "utf8")).toBe("Original");
+  await symlink(resolve("draft.txt"), metadata);
+  await expect(splitMedia("draft.txt", "drafts")).rejects.toThrow(/Unsafe output/);
+  expect(await readFile(part.path, "utf8")).toBe("Original");
 });

@@ -8,15 +8,16 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:343](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L343)
+Defined in: [splitMedia.ts:378](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L378)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Each source gets a folder named after the file including its extension.
 Subdirectories are preserved. The folder contains numbered parts and a
-`metadata.json` array with the rows returned for that source. Existing source
-folders cause an error by default. Set `skip: true` to restore their rows
-before transcription or splitting. Use a fresh output directory if inputs
-or settings change. Missing metadata or parts cause an error on restore.
+`metadata.json` array with the rows returned for that source. By default,
+complete folders are restored before transcription or splitting. Missing
+metadata, a numbered part or a transcript for saved speech triggers a full
+rebuild of that source using the current settings. Unrelated files are kept.
+Use a fresh output directory if inputs or settings change.
 
 Text segments have leading and trailing whitespace removed. Internal spacing
 and line breaks are preserved. Blank text files produce no parts.
@@ -63,7 +64,8 @@ Split settings. Audio and video default to 30 seconds with
 5 seconds of overlap. PDFs default to one page. Text targets 500 whitespace-separated
 words with a tolerance of 20% in words, preferring blank lines, then sentence
 endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
-Set `skip` to load saved rows from existing source folders (default false).
+`skip` defaults to `true`. Set it to `false` to throw when a source folder
+already exists, before any transcription requests or new parts are written.
 
 #### audio?
 
