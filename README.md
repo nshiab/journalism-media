@@ -8,8 +8,8 @@ journalist and senior data producer for [CBC News](https://www.cbc.ca/news).
 
 ## Installation
 
-Use Node.js 24.21.0 or later. All processing happens locally. No command-line
-media tools or API keys are required.
+Use Node.js 24.21.0 or later. By default, splitting runs locally without
+command-line media tools or API keys.
 
 ```sh
 npm install @nshiab/journalism-media
@@ -61,6 +61,46 @@ then the target word count. Use `text: { paragraphs: 3 }` to group whole
 paragraphs. Text segments do not overlap. Each segment is trimmed at both
 ends, preserving spaces and line breaks inside it. Blank files produce no parts.
 
+## Split at speech boundaries
+
+Transcription is optional. Install `@nshiab/journalism-ai` alongside this
+package and set `AI_TRANSCRIPTION_MODEL` to a transcription model.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+const clips = await splitMedia("interview.mp4", "clips", {
+  transcription: { provider: "gemini", vertex: true },
+  video: { seconds: 30, overlap: 5, tolerance: 5 },
+});
+console.table(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
+```
+
+Gemini receives the audio from MP4, MP3 and WAV recordings. For Vertex AI,
+set `AI_PROJECT` and `AI_LOCATION`. Use `transcription: { provider: "ollama" }`
+for WAV recordings with Ollama. Other audio and video formats throw with
+Ollama. Providers never switch automatically. With `transcription: true`,
+the provider comes from `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`,
+then defaults to Gemini.
+
+For audio over 15 minutes, the library transcribes overlapping sections of
+roughly ten minutes, one at a time. For example, a 20-minute interview uses
+two requests covering 0–602.5 and 597.5–1200 seconds. The library matches
+speech in the shared five seconds and restores timestamps relative to the
+original recording. Temporary audio files are removed after each request.
+Journalism AI caches transcripts in `.journalism-cache` unless you set
+`transcription.cache` to `false`.
+
+The splitter looks up to five seconds either side of the target for a sentence
+ending, then a pause, then a word or segment ending. Use `audio.tolerance` or
+`video.tolerance` to change that range, or set it to zero for fixed timing.
+The next clip starts five seconds before the chosen end by default. Silence
+and other sounds stay in the output. Each clip includes text from intersecting
+words (Gemini) or segments (Ollama), or `null` when none intersect.
+Overlapping clips can share text. Check joins and quotes against the source.
+If a provider rejects a section or returns an empty transcript, the call
+throws. You can still split the recording with transcription disabled.
+
 ## Resume an interrupted run
 
 By default (`skip: false`), the function throws if a planned output file
@@ -77,7 +117,8 @@ console.table(parts);
 With `skip: true`, the function keeps existing files, creates missing parts
 and returns rows for both. It computes metadata from the source without
 checking the contents of existing parts. Use a fresh output folder if you
-change the source files or split settings.
+change the source files or split settings. When transcription is enabled,
+reconstructing clip times and text may still require a transcription request.
 
 ## Documentation
 

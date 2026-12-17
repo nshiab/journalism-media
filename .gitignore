@@ -4,3 +4,5 @@ site/
 *.tgz
 .DS_Store
 .env
+
+.journalism-cache/

@@ -12,8 +12,8 @@ journalist and senior data producer for [CBC News](https://www.cbc.ca/news).
 
 ## Installation
 
-Use Node.js 24.21.0 or later. All processing happens locally. No command-line
-media tools or API keys are required.
+Use Node.js 24.21.0 or later. By default, splitting runs locally without
+command-line media tools or API keys.
 
 ```sh
 npm install @nshiab/journalism-media
@@ -65,6 +65,46 @@ then the target word count. Use `text: { paragraphs: 3 }` to group whole
 paragraphs. Text segments do not overlap. Each segment is trimmed at both
 ends, preserving spaces and line breaks inside it. Blank files produce no parts.
 
+## Split at speech boundaries
+
+Transcription is optional. Install `@nshiab/journalism-ai` alongside this
+package and set `AI_TRANSCRIPTION_MODEL` to a transcription model.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+const clips = await splitMedia("interview.mp4", "clips", {
+  transcription: { provider: "gemini", vertex: true },
+  video: { seconds: 30, overlap: 5, tolerance: 5 },
+});
+console.table(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
+```
+
+Gemini receives the audio from MP4, MP3 and WAV recordings. For Vertex AI,
+set `AI_PROJECT` and `AI_LOCATION`. Use `transcription: { provider: "ollama" }`
+for WAV recordings with Ollama. Other audio and video formats throw with
+Ollama. Providers never switch automatically. With `transcription: true`,
+the provider comes from `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`,
+then defaults to Gemini.
+
+For audio over 15 minutes, the library transcribes overlapping sections of
+roughly ten minutes, one at a time. For example, a 20-minute interview uses
+two requests covering 0–602.5 and 597.5–1200 seconds. The library matches
+speech in the shared five seconds and restores timestamps relative to the
+original recording. Temporary audio files are removed after each request.
+Journalism AI caches transcripts in `.journalism-cache` unless you set
+`transcription.cache` to `false`.
+
+The splitter looks up to five seconds either side of the target for a sentence
+ending, then a pause, then a word or segment ending. Use `audio.tolerance` or
+`video.tolerance` to change that range, or set it to zero for fixed timing.
+The next clip starts five seconds before the chosen end by default. Silence
+and other sounds stay in the output. Each clip includes text from intersecting
+words (Gemini) or segments (Ollama), or `null` when none intersect.
+Overlapping clips can share text. Check joins and quotes against the source.
+If a provider rejects a section or returns an empty transcript, the call
+throws. You can still split the recording with transcription disabled.
+
 ## Resume an interrupted run
 
 By default (`skip: false`), the function throws if a planned output file
@@ -81,7 +121,8 @@ console.table(parts);
 With `skip: true`, the function keeps existing files, creates missing parts
 and returns rows for both. It computes metadata from the source without
 checking the contents of existing parts. Use a fresh output folder if you
-change the source files or split settings.
+change the source files or split settings. When transcription is enabled,
+reconstructing clip times and text may still require a transcription request.
 
 ## Documentation
 
@@ -99,7 +140,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:227](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L227)
+Defined in: [splitMedia.ts:296](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L296)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
@@ -114,6 +155,20 @@ and line breaks are preserved. Blank text files produce no parts.
 MP4 and MP3 clips copy encoded data, so playback can extend beyond the
 requested window to accommodate keyframes or audio packets. Only primary
 video and audio tracks are included. WAV clips use PCM audio.
+
+Install `@nshiab/journalism-ai` to enable transcription. With `transcription: true`,
+set `AI_TRANSCRIPTION_MODEL` and optionally `AI_TRANSCRIPTION_PROVIDER`
+(defaults to `AI_PROVIDER`, then Gemini). Gemini receives audio from MP4,
+MP3 or WAV. Ollama accepts WAV only. Transcription is off by default.
+Audio over 15 minutes is transcribed in roughly ten-minute sections with
+five seconds of overlap. Timestamps are mapped back to the original file.
+Transcript timing and matches at joins are approximate. Check quotes against
+the source. A failed transcription stops processing.
+
+With transcription, clip ends favor sentence endings, pauses, then word
+or segment endings within the tolerance. Overlapping clips can repeat text.
+Clips without timed speech are still written. Setting `skip` can still
+require transcription to determine the boundaries and text of existing clips.
 
 #### Parameters
 
@@ -140,13 +195,21 @@ Set `skip` to keep existing output files instead of throwing (default false).
 
 ###### audio?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; \}
+\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+
+Audio clip length, overlap and optional tolerance in seconds.
+Tolerance defaults to 5 with transcription, capped at half the difference
+between length and overlap. Use 0 for fixed timing.
 
 ###### audio.overlap?
 
 `number`
 
 ###### audio.seconds?
+
+`number`
+
+###### audio.tolerance?
 
 `number`
 
@@ -166,9 +229,21 @@ Set `skip` to keep existing output files instead of throwing (default false).
 
 \{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}
 
+###### transcription?
+
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+
+Set to `true` to use environment settings or pass
+a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
+`project`, `location`, `credentials`). Use `ollama` to set a custom host and
+headers. Journalism AI caches transcripts in `.journalism-cache` by default.
+Set `cache: false` to disable this.
+
 ###### video?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; \}
+\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+
+Video clip timing in seconds, with the same settings as audio.
 
 ###### video.overlap?
 
@@ -178,13 +253,18 @@ Set `skip` to keep existing output files instead of throwing (default false).
 
 `number`
 
+###### video.tolerance?
+
+`number`
+
 #### Returns
 
 `Promise`\<`object`[]\>
 
 One row per part with absolute source and output paths, type,
 one-based index, requested start, end and duration in seconds, inclusive
-one-based pageStart and pageEnd, and words. Inapplicable values are null.
+one-based pageStart and pageEnd, and words. Enabling transcription adds a
+`transcript` field for the clip. Inapplicable values are null.
 
 #### Examples
 
@@ -205,4 +285,19 @@ import { splitMedia } from "@nshiab/journalism-media";
 
 const parts = await splitMedia("interviews", "clips", { skip: true });
 console.log(parts.map((part) => part.path));
+```
+
+```ts
+const clips = await splitMedia("interview.mp4", "clips", {
+  transcription: { provider: "gemini", vertex: true },
+  video: { seconds: 30, overlap: 5, tolerance: 5 },
+});
+console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
+```
+
+```ts
+const clips = await splitMedia("interview.wav", "clips", {
+  transcription: { provider: "ollama" },
+});
+console.log(clips[0].transcript);
 ```

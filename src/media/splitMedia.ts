@@ -2,12 +2,19 @@ import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, join, parse, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
+import clipWindows from "./helpers/clipWindows.ts";
+import transcribe, {
+  transcriptionOptions,
+  transcriptionProvider,
+  type TimedText,
+} from "./helpers/transcribe.ts";
 import splitText from "./helpers/splitText.ts";
 
 const timing = z
   .strictObject({
     seconds: z.number().positive().default(30),
     overlap: z.number().nonnegative().default(5),
+    tolerance: z.number().nonnegative().optional(),
   })
   .refine(({ seconds, overlap }) => overlap < seconds, "Overlap must be shorter than each clip.");
 
@@ -29,10 +36,23 @@ const settings = z.strictObject({
         ),
     ])
     .prefault({}),
+  transcription: z
+    .union([z.boolean(), transcriptionOptions])
+    .default(false)
+    .transform((value) => {
+      if (!value) return undefined;
+      const options = value === true ? {} : value;
+      return { ...options, provider: transcriptionProvider(options) };
+    }),
   skip: z.boolean().default(false),
 });
 
-async function* segments({ source, type }: MediaFile, options: z.output<typeof settings>) {
+type Plan = {
+  options: z.output<typeof settings>;
+  transcripts: Map<string, TimedText[]>;
+};
+
+async function* segments({ source, type }: MediaFile, { options, transcripts }: Plan) {
   if (type === "text") {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       await readFile(source),
@@ -80,14 +100,19 @@ async function* segments({ source, type }: MediaFile, options: z.output<typeof s
     const first = Math.max(0, await input.getFirstTimestamp(tracks));
     const last = await input.computeDuration(tracks);
     if (!Number.isFinite(last) || last <= first) throw new Error(`Invalid duration for ${source}.`);
-    const { seconds, overlap } = options[type];
-    for (let i = 0; ; i++) {
-      const start = first + i * (seconds - overlap);
-      const end = Math.min(last, start + seconds);
+    let speech = transcripts.get(source);
+    if (options.transcription && audio && !speech) {
+      speech = await transcribe(input, source, options.transcription);
+      transcripts.set(source, speech);
+    }
+    // A few milliseconds of MP3 encoder padding can otherwise create an extra clip.
+    const padding = type === "audio" && !wav ? 0.05 : 0;
+    for (const clip of clipWindows(first, last, options[type], speech, padding)) {
       yield {
-        start,
-        end,
-        duration: end - start,
+        start: clip.start,
+        end: clip.end,
+        duration: clip.duration,
+        transcript: clip.transcript,
         async write(path: string) {
           const format =
             type === "video"
@@ -99,7 +124,7 @@ async function* segments({ source, type }: MediaFile, options: z.output<typeof s
             input,
             output: new media.Output({ format, target: new media.FilePathTarget(path) }),
             tracks: "primary",
-            trim: { start, end },
+            trim: { start: clip.start, end: clip.end },
             copy: wav ? false : { mode: "forced", shiftTolerance: type === "audio" ? Infinity : 0 },
             showWarnings: false,
           });
@@ -109,7 +134,6 @@ async function* segments({ source, type }: MediaFile, options: z.output<typeof s
           await conversion.execute();
         },
       };
-      if (end >= last) break;
     }
   } finally {
     input.dispose();
@@ -117,12 +141,8 @@ async function* segments({ source, type }: MediaFile, options: z.output<typeof s
 }
 
 // Check each directory component so a symlink cannot redirect output.
-async function processFiles(
-  files: MediaFile[],
-  root: string,
-  config: z.output<typeof settings>,
-  checkOnly: boolean,
-) {
+async function processFiles(files: MediaFile[], root: string, plan: Plan, checkOnly: boolean) {
+  const { options: config } = plan;
   const results = [];
   for (const file of files) {
     const { dir, name, ext } = parse(file.name);
@@ -135,9 +155,7 @@ async function processFiles(
     }
     if (checkOnly && !(await fileInfo(directory))) continue;
 
-    let index = 0;
-    for await (const part of segments(file, config)) {
-      index++;
+    async function destination(index: number) {
       const path = join(directory, `${name}-${String(index).padStart(3, "0")}${ext}`);
       const entry = await fileInfo(path);
       if (entry && !entry.isFile()) throw new Error(`Unsafe output path: ${path}`);
@@ -146,6 +164,16 @@ async function processFiles(
           `Output file ${path} already exists. Set skip: true to keep existing files or choose another output directory.`,
         );
       }
+      return { path, entry };
+    }
+
+    // An existing first clip is a conflict even before we pay for transcription.
+    if (checkOnly && config.transcription && (file.type === "audio" || file.type === "video")) {
+      await destination(1);
+    }
+    let index = 0;
+    for await (const part of segments(file, plan)) {
+      const { path, entry } = await destination(++index);
       if (checkOnly) continue;
       if (!entry) await writePart(path, part.write);
       results.push({
@@ -159,8 +187,10 @@ async function processFiles(
         pageStart: part.pageStart ?? null,
         pageEnd: part.pageEnd ?? null,
         words: part.words ?? null,
+        ...(config.transcription && { transcript: part.transcript ?? null }),
       });
     }
+    if (!checkOnly) plan.transcripts.delete(file.source);
   }
   return results;
 }
@@ -192,6 +222,20 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * requested window to accommodate keyframes or audio packets. Only primary
  * video and audio tracks are included. WAV clips use PCM audio.
  *
+ * Install `@nshiab/journalism-ai` to enable transcription. With `transcription: true`,
+ * set `AI_TRANSCRIPTION_MODEL` and optionally `AI_TRANSCRIPTION_PROVIDER`
+ * (defaults to `AI_PROVIDER`, then Gemini). Gemini receives audio from MP4,
+ * MP3 or WAV. Ollama accepts WAV only. Transcription is off by default.
+ * Audio over 15 minutes is transcribed in roughly ten-minute sections with
+ * five seconds of overlap. Timestamps are mapped back to the original file.
+ * Transcript timing and matches at joins are approximate. Check quotes against
+ * the source. A failed transcription stops processing.
+ *
+ * With transcription, clip ends favor sentence endings, pauses, then word
+ * or segment endings within the tolerance. Overlapping clips can repeat text.
+ * Clips without timed speech are still written. Setting `skip` can still
+ * require transcription to determine the boundaries and text of existing clips.
+ *
  * @example
  * ```ts
  * import { splitMedia } from "@nshiab/journalism-media";
@@ -211,6 +255,21 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * const parts = await splitMedia("interviews", "clips", { skip: true });
  * console.log(parts.map((part) => part.path));
  * ```
+ * @example
+ * ```ts
+ * const clips = await splitMedia("interview.mp4", "clips", {
+ *   transcription: { provider: "gemini", vertex: true },
+ *   video: { seconds: 30, overlap: 5, tolerance: 5 },
+ * });
+ * console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
+ * ```
+ * @example
+ * ```ts
+ * const clips = await splitMedia("interview.wav", "clips", {
+ *   transcription: { provider: "ollama" },
+ * });
+ * console.log(clips[0].transcript);
+ * ```
  * @param source File, folder (recursive), glob (`*` or `**`), or array of paths.
  * Folders and globs select MP4, MP3, WAV, PDF, TXT and MD files.
  * @param output Directory for numbered parts. Cannot contain the source.
@@ -219,28 +278,61 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
  * Set `skip` to keep existing output files instead of throwing (default false).
+ * @param options.transcription Set to `true` to use environment settings or pass
+ * a provider and model. Gemini accepts `apiKey` or Vertex settings (`vertex`,
+ * `project`, `location`, `credentials`). Use `ollama` to set a custom host and
+ * headers. Journalism AI caches transcripts in `.journalism-cache` by default.
+ * Set `cache: false` to disable this.
+ * @param options.audio Audio clip length, overlap and optional tolerance in seconds.
+ * Tolerance defaults to 5 with transcription, capped at half the difference
+ * between length and overlap. Use 0 for fixed timing.
+ * @param options.video Video clip timing in seconds, with the same settings as audio.
  * @returns One row per part with absolute source and output paths, type,
  * one-based index, requested start, end and duration in seconds, inclusive
- * one-based pageStart and pageEnd, and words. Inapplicable values are null.
+ * one-based pageStart and pageEnd, and words. Enabling transcription adds a
+ * `transcript` field for the clip. Inapplicable values are null.
  * @category Media
  */
 export default async function splitMedia(
   source: string | string[],
   output: string,
   options: {
-    video?: { seconds?: number; overlap?: number };
-    audio?: { seconds?: number; overlap?: number };
+    video?: { seconds?: number; overlap?: number; tolerance?: number };
+    audio?: { seconds?: number; overlap?: number; tolerance?: number };
     pdf?: { pages?: number };
     text?:
       | { words?: number; tolerance?: number; paragraphs?: never }
       | { paragraphs: number; words?: never; tolerance?: never };
+    transcription?:
+      | boolean
+      | {
+          provider?: "gemini" | "ollama";
+          model?: string;
+          cache?: boolean;
+          apiKey?: string;
+          vertex?: boolean;
+          project?: string;
+          location?: string;
+          credentials?: string | { email: string; privateKey: string };
+          ollama?: { host: string; headers?: { [key: string]: string } };
+        };
     skip?: boolean;
   } = {},
 ) {
   const config = settings.parse(options);
   const { destination, files } = await mediaFiles(source, output);
+  const plan: Plan = { options: config, transcripts: new Map() };
+  if (
+    config.transcription?.provider === "ollama" &&
+    files.some(
+      ({ source, type }) =>
+        type === "video" || (type === "audio" && extname(source).toLowerCase() !== ".wav"),
+    )
+  ) {
+    throw new Error("Ollama transcription requires a WAV file.");
+  }
   const created = await mkdir(destination, { recursive: true });
   // A conflict late in a batch must not leave earlier files half processed.
-  if (!created && !config.skip) await processFiles(files, destination, config, true);
-  return processFiles(files, destination, config, false);
+  if (!created && !config.skip) await processFiles(files, destination, plan, true);
+  return processFiles(files, destination, plan, false);
 }

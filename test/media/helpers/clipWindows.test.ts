@@ -1,0 +1,58 @@
+import { expect, test } from "vite-plus/test";
+import clipWindows from "../../../src/media/helpers/clipWindows.ts";
+
+const timing = { seconds: 30, overlap: 5 };
+
+test("clip boundaries prefer sentence endings and preserve overlap across silence", () => {
+  const clips = [
+    ...clipWindows(0, 95, timing, [
+      { text: "New", start: 29, end: 30 },
+      { text: "York.", start: 30, end: 32 },
+      { text: "Next", start: 34, end: 35 },
+    ]),
+  ];
+  expect(clips.map(({ start, end, transcript }) => [start, end, transcript])).toEqual([
+    [0, 32, "New York."],
+    [27, 57, "New York. Next"],
+    [52, 82, null],
+    [77, 95, null],
+  ]);
+});
+
+test("prefers a pause to a closer word, and a word to a mid-speech cut", () => {
+  const speech = [
+    { text: "a", start: 27, end: 28 },
+    { text: "b", start: 29, end: 29.9 },
+    { text: "c", start: 30, end: 31 },
+    { text: "d", start: 31, end: 36 },
+  ];
+  expect(clipWindows(0, 70, timing, speech).next().value).toMatchObject({ end: 28 });
+  expect(clipWindows(0, 70, timing, speech.slice(1)).next().value).toMatchObject({ end: 29.9 });
+  expect(clipWindows(0, 70, { ...timing, tolerance: 0 }, speech).next().value).toMatchObject({
+    end: 30,
+  });
+});
+
+test("untranscribed clips keep fixed timing, joining a tiny MP3 tail without dropping it", () => {
+  const clips = [...clipWindows(0, 80.014, timing, undefined, 0.05)];
+  expect(clips.map(({ start, end }) => [start, end])).toEqual([
+    [0, 30],
+    [25, 55],
+    [50, 80.014],
+  ]);
+  expect([...clipWindows(0, 80.2, timing, undefined, 0.05)]).toHaveLength(4);
+});
+
+test("large tolerances and overlapping clips always advance and include the end", () => {
+  const clips = [
+    ...clipWindows(1, 10, { seconds: 3, overlap: 2, tolerance: 20 }, [
+      { text: "Earlier.", start: 1.5, end: 3 },
+    ]),
+  ];
+  expect(clips[0].start).toBe(1);
+  expect(clips.at(-1)?.end).toBe(10);
+  for (let i = 1; i < clips.length; i++) {
+    expect(clips[i].start).toBeGreaterThan(clips[i - 1].start);
+    expect(clips[i].start).toBe(clips[i - 1].end - 2);
+  }
+});

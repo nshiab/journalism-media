@@ -1,0 +1,155 @@
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { BufferSource, Input, MP4, WAVE } from "mediabunny";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+import { z } from "zod";
+import { splitMedia } from "../../src/index.ts";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+test("Gemini receives only the MP4 audio and its words guide video cuts", async () => {
+  const words = [
+    { word: "News", startOffset: "28s", endOffset: "30s" },
+    { word: "today.", startOffset: "30s", endOffset: "32s" },
+  ];
+  const parts = [{ audioTranscription: { text: "News today.", words } }];
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    if (typeof init.body !== "string") throw new Error("Expected a JSON request");
+    const inlineData = z.object({ mimeType: z.string(), data: z.string() });
+    const content = z.object({ parts: z.array(z.object({ inlineData })) });
+    const { contents } = z.object({ contents: z.array(content) }).parse(JSON.parse(init.body));
+    const audio = contents[0].parts[0].inlineData;
+    expect(audio.mimeType).toBe("audio/m4a");
+    const source = new BufferSource(Buffer.from(audio.data, "base64"));
+    const input = new Input({ source, formats: [MP4] });
+    try {
+      expect(await input.getPrimaryAudioTrack()).toBeTruthy();
+      expect(await input.getPrimaryVideoTrack()).toBeNull();
+    } finally {
+      input.dispose();
+    }
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const rows = await splitMedia("test/data/media/blue.mp4", "video", {
+    transcription: {
+      provider: "gemini",
+      vertex: false,
+      apiKey: "test",
+      model: "gemini-transcribe-1",
+    },
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "News today." });
+  expect(rows.at(-1)?.transcript).toBeNull();
+});
+
+test("Ollama uses overlapping WAV windows and merges their local timestamps", async () => {
+  // Mono, 16-bit PCM at 1 kHz. Distinct halves avoid an identical-content cache hit.
+  const wav = Buffer.alloc(44 + 1200 * 2000);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(1000, 24);
+  wav.writeUInt32LE(2000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  wav.fill(1, 44 + 600 * 2000);
+  await writeFile("long.wav", wav);
+
+  vi.stubEnv("AI_TRANSCRIPTION_PROVIDER", undefined);
+  vi.stubEnv("AI_PROVIDER", "ollama");
+  vi.stubEnv("AI_TRANSCRIPTION_MODEL", "test-model");
+  const lengths: number[] = [];
+  vi.stubGlobal("fetch", async (url: string, { body }: RequestInit) => {
+    expect(url).toContain("/v1/audio/transcriptions");
+    if (!(body instanceof FormData)) throw new Error("Expected a multipart request");
+    expect(body.get("model")).toBe("test-model");
+    const file = body.get("file");
+    if (!(file instanceof Blob)) throw new Error("Expected a WAV file");
+    const source = new BufferSource(await file.arrayBuffer());
+    const input = new Input({ source, formats: [WAVE] });
+    try {
+      lengths.push(await input.computeDuration());
+    } finally {
+      input.dispose();
+    }
+    if (lengths.length === 2) return new Response("Service unavailable", { status: 503 });
+    // The two estimates of the same utterance straddle the overlap midpoint.
+    const segments =
+      lengths.length === 1
+        ? [
+            { text: "Opening.", start: 29, end: 32 },
+            { text: "Shared.", start: 599.6, end: 600.2 },
+          ]
+        : [
+            { text: "Shared.", start: 2.3, end: 2.9 },
+            { text: "Closing.", start: 595, end: 596 },
+          ];
+    const text = segments.map((s) => s.text).join(" ");
+    return Response.json({ task: "transcribe", duration: 602.5, text, segments });
+  });
+  // Retry a failed second window without retranscribing or writing the first one.
+  await expect(splitMedia("long.wav", "audio", { transcription: true })).rejects.toThrow(/503/);
+  expect(lengths).toEqual([602.5, 602.5]);
+  expect(await readdir("audio")).toEqual([]);
+  const rows = await splitMedia("long.wav", "audio", { transcription: true });
+  expect(lengths).toEqual([602.5, 602.5, 602.5]);
+  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "Opening." });
+  const shared = rows.filter((row) => row.transcript?.includes("Shared."));
+  expect(shared.length).toBeGreaterThan(0);
+  for (const row of shared) {
+    expect(row.transcript).toBe("Shared.");
+    expect(row.start).toBeLessThanOrEqual(599.6);
+    expect(row.end).toBeGreaterThanOrEqual(600.2);
+  }
+  expect(rows.at(-1)).toMatchObject({ end: 1200, transcript: "Closing." });
+  expect(await splitMedia("long.wav", "audio", { transcription: true, skip: true })).toEqual(rows);
+  expect(lengths).toHaveLength(3);
+});
+
+test("Ollama rejects MP3 and MP4 before sending anything", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  for (const file of ["blue.mp4", "tone.mp3"]) {
+    await expect(
+      splitMedia(`test/data/media/${file}`, "unsupported", {
+        transcription: { provider: "ollama", model: "test-model" },
+      }),
+    ).rejects.toThrow(/WAV/i);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("checks for existing clips before sending audio and never transcribes twice for preflight", async () => {
+  await mkdir("existing");
+  const word = { word: "Report.", startOffset: "25s", endOffset: "27s" };
+  const parts = [{ audioTranscription: { text: "Report.", words: [word] } }];
+  const fetch = vi.fn(async () =>
+    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const options = {
+    transcription: { apiKey: "test", vertex: false, model: "gemini-transcribe-1", cache: false },
+  };
+  const source = "test/data/media/tone.mp3";
+  const rows = await splitMedia(source, "existing", options);
+  expect(rows[0]).toMatchObject({ end: 27, transcript: "Report." });
+  await expect(splitMedia(source, "existing", options)).rejects.toThrow(/already exists/);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+test("rejects conflicting provider settings before sending audio", async () => {
+  await expect(
+    splitMedia("test/data/media/blue.mp4", "bad-config", {
+      transcription: { provider: "ollama", credentials: "vertex.json" },
+    }),
+  ).rejects.toThrow(/only one provider/);
+});

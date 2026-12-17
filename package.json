@@ -43,6 +43,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@nshiab/journalism-ai": "^4.0.2",
     "@types/node": "24.19.4",
     "typedoc": "0.28.20",
     "typedoc-github-theme": "0.4.0",
@@ -50,6 +51,14 @@
     "typedoc-plugin-markdown": "4.14.1",
     "typescript": "6.0.3",
     "vite-plus": "1.9.0"
+  },
+  "peerDependencies": {
+    "@nshiab/journalism-ai": "^4.0.2"
+  },
+  "peerDependenciesMeta": {
+    "@nshiab/journalism-ai": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24.21.0"
