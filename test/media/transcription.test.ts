@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { BufferSource, Input, MP4, WAVE } from "mediabunny";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -48,14 +48,14 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
     },
   });
   expect(fetch).toHaveBeenCalledOnce();
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "News today." });
-  expect(rows.at(-1)?.transcript).toBeNull();
+  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcription: "News today." });
+  expect(rows.at(-1)?.transcription).toBeNull();
   expect(log).not.toHaveBeenCalled();
 });
 
-test("Ollama uses overlapping WAV windows and merges their local timestamps", async () => {
+async function longRecording(seconds: number) {
   // Mono, 16-bit PCM at 1 kHz. Distinct halves avoid an identical-content cache hit.
-  const wav = Buffer.alloc(44 + 1200 * 2000);
+  const wav = Buffer.alloc(44 + seconds * 2000);
   wav.write("RIFF");
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write("WAVEfmt ", 8);
@@ -70,7 +70,10 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   wav.writeUInt32LE(wav.length - 44, 40);
   wav.fill(1, 44 + 600 * 2000);
   await writeFile("long.wav", wav);
+}
 
+test("Ollama uses overlapping WAV windows and merges their local timestamps", async () => {
+  await longRecording(1200);
   vi.stubEnv("AI_TRANSCRIPTION_PROVIDER", undefined);
   vi.stubEnv("AI_PROVIDER", "ollama");
   vi.stubEnv("AI_TRANSCRIPTION_MODEL", "test-model");
@@ -150,25 +153,31 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     totalCost: 0,
     totalUncachedCost: 0,
   });
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "Opening." });
-  const shared = rows.filter((row) => row.transcript?.includes("Shared."));
+  expect(rows[0]).toMatchObject({ start: 0, end: 32, transcription: "Opening." });
+  const shared = rows.filter((row) => row.transcription?.includes("Shared."));
   expect(shared.length).toBeGreaterThan(0);
   for (const row of shared) {
-    expect(row.transcript).toBe("Shared.");
+    expect(row.transcription).toBe("Shared.");
     expect(row.start).toBeLessThanOrEqual(599.6);
     expect(row.end).toBeGreaterThanOrEqual(600.2);
   }
-  expect(rows.at(-1)).toMatchObject({ end: 1200, transcript: "Closing." });
+  expect(rows.at(-1)).toMatchObject({ end: 1200, transcription: "Closing." });
   log.mockClear();
   const previous = { ...metrics };
-  expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(
-    rows.map((row) => ({ ...row, start: null, end: null, duration: null, transcript: null })),
-  );
+  expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(rows);
+  const txt = await readFile("audio/long.wav/transcription.txt", "utf8");
+  expect(txt).toContain("--- Section 2 of 2 ---");
+  expect(txt).toContain("[00:19:52]\nClosing.");
+  expect(txt.match(/Shared\./g)).toHaveLength(1);
+  expect(txt).not.toMatch(/Speaker/);
+  expect(JSON.parse(await readFile("audio/long.wav/metadata.json", "utf8"))).toEqual(rows);
   expect(metrics).toEqual(previous);
   expect(log).toHaveBeenCalledWith(
     "Transcription skipped for all recordings. 0 requests, 0 cache hits.",
   );
-  expect(log).toHaveBeenCalledWith("Skipped long-001.wav — output file already exists");
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining("Skipped long.wav — output folder already exists"),
+  );
   expect(log).not.toHaveBeenCalledWith("long.wav — Preparing audio");
   expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Transcribing with"));
   expect(log).toHaveBeenCalledWith(
@@ -203,7 +212,7 @@ test("checks for existing clips before sending audio and never transcribes twice
   };
   const source = "test/data/media/tone.mp3";
   const rows = await splitMedia(source, "existing", options);
-  expect(rows[0]).toMatchObject({ end: 27, transcript: "Report." });
+  expect(rows[0]).toMatchObject({ end: 27, transcription: "Report." });
   await expect(splitMedia(source, "existing", options)).rejects.toThrow(/already exists/);
   expect(fetch).toHaveBeenCalledOnce();
 });
@@ -321,16 +330,9 @@ test("metrics accumulate concurrent requests without verbose logging", async () 
   });
 });
 
-test("any numbered clip skips its recording before transcription and keeps the actual indices", async () => {
+test("restores nested metadata before processing new recordings", async () => {
   await mkdir("batch/sub", { recursive: true });
-  await mkdir("clips/sub", { recursive: true });
-  await writeFile("batch/sub/already-done.wav", "must never be opened as media");
-  await copyFile("test/data/media/tone.mp3", "batch/sub/new.mp3");
-  await writeFile("clips/sub/already-done-1000.wav", "existing");
-  await writeFile("clips/sub/already-done-002.wav", "existing");
-  await writeFile("clips/sub/new-000.mp3", "unrelated");
-  await writeFile("clips/sub/new-001.wav", "other extension");
-  await writeFile("clips/sub/new-1.mp3", "unrelated");
+  await copyFile("test/data/media/tone.mp3", "batch/sub/already-done.mp3");
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [{ word: "News.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "News.", words } }];
@@ -338,24 +340,93 @@ test("any numbered clip skips its recording before transcription and keeps the a
     Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
   );
   vi.stubGlobal("fetch", fetch);
+  const transcription = { apiKey: "test", vertex: false, model: "test", cache: false };
+  const original = await splitMedia("batch", "clips", { transcription });
+  await writeFile("batch/sub/already-done.mp3", "must never be opened as media");
+  await copyFile("test/data/media/tone.mp3", "batch/sub/new.mp3");
+  fetch.mockClear();
   const metrics = {};
   const rows = await splitMedia("batch", "clips", {
     skip: true,
     verbose: true,
     metrics,
-    transcription: { apiKey: "test", vertex: false, model: "test", cache: false },
+    transcription,
   });
   expect(fetch).toHaveBeenCalledOnce();
   expect(metrics).toMatchObject({ totalRequests: 1, totalCacheHits: 0, totalErrors: 0 });
-  expect(rows.slice(0, 3).map((row) => [basename(row.path), row.index, row.transcript])).toEqual([
-    ["already-done-002.wav", 2, null],
-    ["already-done-1000.wav", 1000, null],
-    ["new-001.mp3", 1, "News."],
-  ]);
+  expect(rows.slice(0, original.length)).toEqual(original);
+  expect(basename(rows[original.length].path)).toBe("new-001.mp3");
   expect(log.mock.calls[1]).toEqual([
-    expect.stringContaining(
-      "Skipping transcription and splitting because 2 output clips already exist",
-    ),
+    expect.stringContaining("already-done.mp3 — output folder already exists"),
   ]);
-  expect(await readdir("clips/sub")).not.toContain("already-done-001.wav");
+});
+
+test("missing metadata fails before any new request", async () => {
+  await mkdir("incomplete/tone.mp3", { recursive: true });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    splitMedia(["test/data/media/blue.mp4", "test/data/media/tone.mp3"], "incomplete", {
+      transcription: true,
+      skip: true,
+    }),
+  ).rejects.toThrow(/metadata.json/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("one hour has six speaker warnings, independent speaker labels and continuous timestamps", async () => {
+  await longRecording(3600);
+  const requested: boolean[] = [];
+  const fetch = vi.fn(async (_url: string, { body }: RequestInit) => {
+    if (typeof body !== "string") throw new Error("Expected JSON");
+    requested.push(/"diarization"\s*:\s*true/.test(body));
+    const turn = (text: string, start: number, speakerLabel?: string) => ({
+      audioTranscription: {
+        text,
+        speakerLabel,
+        words: [{ word: text, startOffset: `${start}s`, endOffset: `${start + 1}s` }],
+      },
+    });
+    const parts = [
+      turn("When?", 3, requested.length === 1 ? "spk:0" : "spk:1"),
+      turn("Yesterday.", 5, requested.length === 1 ? "spk:1" : "spk:0"),
+      turn("Thanks.", 7),
+    ];
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const transcription = {
+    model: "gemini-transcribe-1",
+    apiKey: "test",
+    vertex: false,
+    cache: false,
+  };
+  const audio = { seconds: 600, overlap: 0, tolerance: 0 };
+  const rows = await splitMedia("long.wav", "hour", { transcription, audio });
+  expect(requested).toEqual(Array(6).fill(true));
+  expect(rows).toHaveLength(6);
+  expect(rows.every((row) => row.transcription === "When? Yesterday. Thanks.")).toBe(true);
+  const txt = await readFile("hour/long.wav/transcription.txt", "utf8");
+  const warning =
+    "Speaker labels apply only to this section. The same label may refer to a different person in another section.";
+  for (let i = 0; i < 6; i++) {
+    const time = i === 0 ? "00:00:03" : `00:${i * 10}:00`;
+    expect(txt).toContain(
+      `--- Section ${i + 1} of 6 ---\n${warning}\n\n[${time}] Speaker 1\nWhen?`,
+    );
+  }
+  expect(txt.match(/Speaker 2\nYesterday\./g)).toHaveLength(6);
+  expect(txt.match(/\]\nThanks\./g)).toHaveLength(6);
+  expect(await splitMedia("long.wav", "hour", { transcription, skip: true, audio })).toEqual(rows);
+  expect(fetch).toHaveBeenCalledTimes(6);
+  requested.length = 0;
+  await splitMedia("long.wav", "unlabeled", {
+    transcription: { ...transcription, diarization: false },
+    audio,
+  });
+  expect(requested).toEqual(Array(6).fill(false));
+  const plain = await readFile("unlabeled/long.wav/transcription.txt", "utf8");
+  expect(plain).not.toContain("Speaker");
+  expect(plain).toContain("--- Section 6 of 6 ---");
+  expect(plain).toContain("[00:50:00]");
 });

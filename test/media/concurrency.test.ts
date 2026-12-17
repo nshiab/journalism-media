@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { splitMedia } from "../../src/index.ts";
@@ -59,12 +59,14 @@ test("one rolling limit spans sections and files, preserving source order", asyn
   expect(peak).toBe(2);
   expect(completion).toEqual([2, 3, 1, 4]);
   expect(
-    rows.filter((row) => row.transcript).map((row) => [basename(row.source), row.transcript]),
+    rows.filter((row) => row.transcription).map((row) => [basename(row.source), row.transcription]),
   ).toEqual([
     ["a.wav", "1 2"],
     ["blue.mp4", "3"],
     ["tone.mp3", "4"],
   ]);
+  const txt = await readFile("out/a.wav/transcription.txt", "utf8");
+  expect(txt.match(/Speaker labels apply only to this section/g)).toHaveLength(2);
   for (const [path] of provider.mock.calls.slice(0, 3)) {
     expect(existsSync(dirname(path))).toBe(false);
   }

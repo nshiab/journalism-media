@@ -17,13 +17,13 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     });
   const rows = await run();
   expect(rows.map((row) => [relative("folder/out", row.path), row.words])).toEqual([
-    ["story-001.txt", 1],
-    [join("sub", "story-001.MD"), 3],
-    [join("sub", "story-002.MD"), 2],
+    [join("story.txt", "story-001.txt"), 1],
+    [join("sub", "story.MD", "story-001.MD"), 3],
+    [join("sub", "story.MD", "story-002.MD"), 2],
   ]);
   expect(rows.find((row) => row.words === 1)).toEqual({
     source: resolve("folder/story.txt"),
-    path: resolve("folder/out/story-001.txt"),
+    path: resolve("folder/out/story.txt/story-001.txt"),
     type: "text",
     index: 1,
     start: null,
@@ -42,26 +42,28 @@ test("rejects a later conflict before writing any new parts unless skip is true"
   await writeFile("notes.txt", "\uFEFFOne two\n\nthree four five.");
   const sources = ["a-first.txt", "notes.txt"];
   const text = { words: 3, tolerance: 1 };
-  const rows = await splitMedia(sources, "notes-out", { text });
-  expect(rows.map((row) => row.words)).toEqual([1, 2, 3]);
-  const [first, a, b] = rows;
+  const saved = await splitMedia("notes.txt", "notes-out", { text });
+  const [a, b] = saved;
   expect(await readFile(a.path, "utf8")).toBe("One two");
   expect(await readFile(b.path, "utf8")).toBe("three four five.");
-  await rm(first.path);
-  await rm(a.path);
   await writeFile(b.path, "edited");
   await writeFile("notes-out/unrelated", "old");
   await expect(splitMedia(sources, "notes-out", { text })).rejects.toThrow(
-    /notes-002\.txt.*already exists.*skip: true/,
+    /notes\.txt.*already exists.*skip: true/,
   );
   await expect(splitMedia(sources, "notes-out", { text, skip: false })).rejects.toThrow(
     /already exists/,
   );
-  expect(await readdir("notes-out")).toEqual(["notes-002.txt", "unrelated"]);
-  expect(await splitMedia(sources, "notes-out", { text, skip: true })).toEqual(rows);
-  expect(await readFile(first.path, "utf8")).toBe("first");
-  expect(await readFile(a.path, "utf8")).toBe("One two");
+  expect(await readdir("notes-out")).toEqual(["notes.txt", "unrelated"]);
+  const rows = await splitMedia(sources, "notes-out", { text, skip: true });
+  expect(rows.map((row) => row.words)).toEqual([1, 2, 3]);
+  expect(rows.slice(1)).toEqual(saved);
+  expect(await readFile(rows[0].path, "utf8")).toBe("first");
   expect(await readFile(b.path, "utf8")).toBe("edited");
+  await rm(a.path);
+  await expect(splitMedia(sources, "notes-out", { text, skip: true })).rejects.toThrow(
+    /Missing or unsafe part/,
+  );
   expect(await readFile("notes-out/unrelated", "utf8")).toBe("old");
 });
 
@@ -69,7 +71,12 @@ test("trims Markdown segments, keeps internal whitespace and skips blank text fi
   await writeFile("story.md", "  First  line.\n\n  Second.\n\nThird. \t\n");
   await writeFile("blank.txt", "\n \t\r\n");
   const rows = await splitMedia(["story.md", "blank.txt"], "trimmed", { text: { paragraphs: 2 } });
-  expect(await readdir("trimmed")).toEqual(["story-001.md", "story-002.md"]);
+  expect(await readdir("trimmed/story.md")).toEqual([
+    "metadata.json",
+    "story-001.md",
+    "story-002.md",
+  ]);
+  expect(await readFile("trimmed/blank.txt/metadata.json", "utf8")).toBe("[]\n");
   expect(await Promise.all(rows.map((row) => readFile(row.path, "utf8")))).toEqual([
     "First  line.\n\n  Second.",
     "Third.",
@@ -84,7 +91,7 @@ test("allows unrelated files and rejects unknown options without deleting anythi
   const invalid = { skip: true, empty: true };
   await expect(splitMedia("letter.txt", "existing", invalid)).rejects.toThrow(/empty/);
   expect(await readFile("existing/unrelated", "utf8")).toBe("keep");
-  expect(await readFile("existing/letter-001.txt", "utf8")).toBe("hello");
+  expect(await readFile("existing/letter.txt/letter-001.txt", "utf8")).toBe("hello");
 });
 
 test("validates settings, sources and destinations even with skip enabled", async () => {
@@ -123,7 +130,7 @@ test("rejects collisions, unsupported files and symlinks inside the output direc
   );
   await expect(splitMedia("bad.bin", "unsupported")).rejects.toThrow(/Unsupported/);
   await expect(splitMedia("nested", "unsafe")).rejects.toThrow(/Unsafe/);
-  await symlink(resolve("a.txt"), "unsafe/a-001.txt");
+  await symlink(resolve("a.txt"), "unsafe/a.txt");
   await expect(splitMedia("a.txt", "unsafe", { skip: true })).rejects.toThrow(/Unsafe/);
   await expect(access("nested/records/a-001.txt")).rejects.toThrow();
 });
@@ -254,15 +261,15 @@ test("verbose reports file and part counts once without exposing contents or cha
       expect.stringMatching(/^Finished in [\d.]+s\. 4 output files created, 0 skipped\.$/),
     );
     log.mockClear();
-    await rm(parts[0].path);
     expect(await splitMedia("archive", "output", { ...options, skip: true })).toEqual(parts);
     expect(log.mock.calls.filter(([message]) => String(message).startsWith("Skipped "))).toEqual([
-      [`Skipped ${join("may", "notes-002.txt")} — output file already exists`],
-      ["Skipped report-001.md — output file already exists"],
-      ["Skipped report-002.md — output file already exists"],
+      [
+        `Skipped ${join("may", "notes.txt")} — output folder already exists. Loaded 2 parts from metadata.json.`,
+      ],
+      ["Skipped report.md — output folder already exists. Loaded 2 parts from metadata.json."],
     ]);
     expect(log).toHaveBeenLastCalledWith(
-      expect.stringContaining("1 output file created, 3 skipped."),
+      expect.stringContaining("0 output files created, 4 skipped."),
     );
     log.mockClear();
     expect(

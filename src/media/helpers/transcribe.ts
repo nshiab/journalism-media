@@ -10,6 +10,7 @@ const providerName = z.enum(["gemini", "ollama"]);
 export const transcriptionOptions = z.strictObject({
   provider: providerName.optional(),
   model: z.string().min(1).optional(),
+  diarization: z.boolean().optional(),
   concurrency: z.int().positive().optional(),
   cache: z.boolean().optional(),
   apiKey: z.string().optional(),
@@ -40,6 +41,11 @@ export const transcriptionMetrics = z.object({
 
 type Options = z.output<typeof transcriptionOptions>;
 export type TimedText = { start: number; end: number; text: string };
+export type Transcript = {
+  units: (TimedText & { section: number; speaker?: string | null })[];
+  sections: number;
+  diarization: boolean;
+};
 
 export function transcriptionProvider(options: Options) {
   const gemini = [
@@ -61,12 +67,20 @@ export function transcriptionProvider(options: Options) {
   if ((gemini && provider === "ollama") || (options.ollama && provider === "gemini")) {
     throw new Error("Use transcription settings for only one provider.");
   }
+  if (provider === "ollama" && options.diarization) {
+    throw new Error("Speaker diarization is only available with Gemini.");
+  }
   return provider;
 }
 
 // Prefer a shared word or segment near the middle of the overlap. Timestamps can
 // differ slightly between requests. When text differs, divide by time instead.
-function joinWindow(timeline: TimedText[], next: TimedText[], start: number, previousEnd: number) {
+function joinWindow(
+  timeline: Transcript["units"],
+  next: Transcript["units"],
+  start: number,
+  previousEnd: number,
+) {
   const middle = (start + previousEnd) / 2;
   const center = (unit: TimedText) => (unit.start + unit.end) / 2;
   let split = timeline.length;
@@ -92,16 +106,16 @@ function joinWindow(timeline: TimedText[], next: TimedText[], start: number, pre
   for (let i = resume; i < next.length; i++) timeline.push(next[i]);
 }
 
-type Section = { start: number; end: number; units: TimedText[] };
+type Section = { index: number; start: number; end: number; units: Transcript["units"] };
 
 export default async function transcribe(
   files: MediaFile[],
   options: Options & { provider: "gemini" | "ollama" },
-  transcripts: Map<string, TimedText[]>,
+  transcripts: Map<string, Transcript>,
   verbose: boolean,
   metrics?: z.output<typeof transcriptionMetrics>,
 ) {
-  const { provider, concurrency = 1, ...settings } = options;
+  const { provider, concurrency = 1, diarization = provider === "gemini", ...settings } = options;
   const name = provider === "gemini" ? "Gemini" : "Ollama";
   let requests = 0;
   let cacheHits = 0;
@@ -131,7 +145,7 @@ export default async function transcribe(
       const result =
         provider === "ollama"
           ? await ai.transcribeOllama(path, requestOptions)
-          : await ai.transcribeGemini(path, requestOptions);
+          : await ai.transcribeGemini(path, { ...requestOptions, diarization });
       if (metrics) {
         if (result.fromCache) metrics.totalCacheHits++;
         metrics.totalDurationMs += result.durationMs;
@@ -145,10 +159,11 @@ export default async function transcribe(
       }
       const units = "segments" in result ? result.segments : result.words;
       section.units = units
-        .map(({ text, start, end }) => ({
-          text,
-          start: start + section.start,
-          end: end + section.start,
+        .map((unit) => ({
+          ...unit,
+          section: section.index,
+          start: unit.start + section.start,
+          end: unit.end + section.start,
         }))
         .sort((a, b) => a.start - b.start);
       if (verbose) {
@@ -205,7 +220,7 @@ export default async function transcribe(
         verbose ? file.name : undefined,
       )) {
         if (failure) break recordings;
-        const section: Section = { start, end, units: [] };
+        const section: Section = { index: parts.length + 1, start, end, units: [] };
         parts.push(section);
         const label = `${file.name} — Section ${parts.length} of ${count}`;
         const task = request(source, path, section, label)
@@ -230,7 +245,7 @@ export default async function transcribe(
     for (let i = 1; i < parts.length; i++) {
       joinWindow(timeline, parts[i].units, parts[i].start, parts[i - 1].end);
     }
-    transcripts.set(source, timeline);
+    transcripts.set(source, { units: timeline, sections: parts.length, diarization });
   }
   if (verbose) {
     console.log(

@@ -26,8 +26,20 @@ console.table(parts);
 
 Each row contains the original file path, the output path, the media type,
 a part number starting at 1, and the time range, page range or word count.
-Subdirectories are preserved. For example, `data/raw/may/interview.mp3`
-produces `data/parts/may/interview-001.mp3`, `interview-002.mp3` and so on.
+Each source gets a folder named after the original file, including its
+extension. Subdirectories are preserved. For example, a transcribed
+`data/raw/may/interview.mp3` with two clips produces these files.
+
+```text
+data/parts/may/interview.mp3/
+├── interview-001.mp3
+├── interview-002.mp3
+├── transcription.txt
+└── metadata.json
+```
+
+`metadata.json` contains the array of rows returned for that source. Only
+recordings with transcribed audio get a `transcription.txt` file.
 
 You can also pass a single file, a glob such as `"data/raw/**/*.pdf"` or
 an array of paths. Folders and globs ignore unsupported file types.
@@ -61,8 +73,8 @@ the cache. Logs omit transcript text and credentials.
 
 During splitting, `[File 1 of 2]` identifies the first of two source files.
 A single transcription request can supply the text for several output clips.
-With `skip: true`, the log names each output skipped because it already exists.
-The final summary counts output files created and skipped.
+With `skip: true`, the log names each source restored from `metadata.json`.
+The final summary counts parts created and skipped.
 
 ## Customize the split
 
@@ -95,7 +107,7 @@ const clips = await splitMedia("interview.mp4", "clips", {
   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
-console.table(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
+console.table(clips.map(({ start, end, transcription }) => ({ start, end, transcription })));
 ```
 
 Gemini receives the audio from MP4, MP3 and WAV recordings. For Vertex AI,
@@ -119,6 +131,25 @@ three short interviews or three sections of a longer interview can run
 together. Each completed request frees a slot. Results stay in source order.
 If a request fails, the library stops starting requests and waits for active
 ones to finish before reporting the error. Clip writing stays sequential.
+
+Each clip's `transcription` field contains plain text for embeddings. The
+full `transcription.txt` uses timestamps from the original recording.
+Gemini requests speaker labels by default. Set `transcription.diarization`
+to `false` to turn them off. Ollama and unlabeled speech use timestamps alone.
+
+For recordings with multiple requests, speaker numbering starts over in
+each section. With diarization enabled, a reminder appears under every heading.
+
+```text
+--- Section 2 of 6 ---
+Speaker labels apply only to this section. The same label may refer to a different person in another section.
+
+[00:10:04] Speaker 1
+When did you arrive?
+
+[00:10:07] Speaker 2
+Yesterday morning.
+```
 
 The splitter looks up to five seconds either side of the target for a sentence
 ending, then a pause, then a word or segment ending. Use `audio.tolerance` or
@@ -154,9 +185,8 @@ console.log(metrics);
 
 ## Resume an interrupted run
 
-By default (`skip: false`), the function throws if a planned output file
-already exists. It checks for conflicts before writing new parts. Unrelated
-files can stay in the output directory.
+By default (`skip: false`), an existing source folder causes an error before
+transcription or writing. Unrelated files can stay in the output directory.
 
 ```ts
 import { splitMedia } from "@nshiab/journalism-media";
@@ -165,16 +195,15 @@ const parts = await splitMedia("data/raw", "data/parts", { skip: true });
 console.table(parts);
 ```
 
-With `skip: true`, the function keeps existing files and includes them in the
-results. By default it creates any missing parts.
+With `skip: true`, completed folders are reused. The function reads the
+original rows from `metadata.json`, including clip timing and plain text.
+Restoring a source skips audio preparation, provider calls, cache lookups
+and splitting. It adds nothing to usage totals. New sources are processed
+normally.
 
-When transcription is enabled, **one existing numbered clip skips the entire
-recording** before audio preparation, cache lookup or provider requests. For
-example, if only `interview-002.wav` exists, the function returns that path
-and index with `null` for start, end, duration and transcript. It assumes the
-previous run completed and leaves gaps untouched. Other recordings are
-processed normally. Use a fresh folder for incomplete recordings or whenever
-the source or settings change.
+Each folder is published after all its parts and metadata are ready.
+Restoring a folder with invalid metadata or missing parts throws an error.
+Use a fresh output directory when changing source files or settings.
 
 ## Documentation
 
