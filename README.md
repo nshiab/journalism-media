@@ -130,6 +130,28 @@ Overlapping clips can share text. Check joins and quotes against the source.
 If a provider rejects a section or returns an empty transcript, the call
 throws. You can still split the recording with transcription disabled.
 
+## Track transcription usage
+
+Pass a `metrics` object to collect totals, even when `verbose` is off. Reuse
+the same object across calls to keep a running total.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+const metrics = {};
+await splitMedia("interviews", "clips", { transcription: true, metrics });
+console.log(metrics);
+```
+
+- `totalRequests`, `totalCacheHits` and `totalErrors` count provider requests,
+  cached responses and failed transcription sections.
+- `totalInputTokens`, `totalOutputTokens` and `totalCost` include the original
+  usage of cached responses. `totalUncachedCost` estimates the cost of
+  successful fresh requests in USD. Ollama and missing usage add zero.
+  Failed requests may still incur charges.
+- `totalDurationMs` adds up original request times, including cache hits.
+  Concurrent requests may overlap.
+
 ## Resume an interrupted run
 
 By default (`skip: false`), the function throws if a planned output file
@@ -143,11 +165,16 @@ const parts = await splitMedia("data/raw", "data/parts", { skip: true });
 console.table(parts);
 ```
 
-With `skip: true`, the function keeps existing files, creates missing parts
-and returns rows for both. It computes metadata from the source without
-checking the contents of existing parts. Use a fresh output folder if you
-change the source files or split settings. When transcription is enabled,
-reconstructing clip times and text may still require a transcription request.
+With `skip: true`, the function keeps existing files and includes them in the
+results. By default it creates any missing parts.
+
+When transcription is enabled, **one existing numbered clip skips the entire
+recording** before audio preparation, cache lookup or provider requests. For
+example, if only `interview-002.wav` exists, the function returns that path
+and index with `null` for start, end, duration and transcript. It assumes the
+previous run completed and leaves gaps untouched. Other recordings are
+processed normally. Use a fresh folder for incomplete recordings or whenever
+the source or settings change.
 
 ## Documentation
 

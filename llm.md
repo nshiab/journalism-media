@@ -134,6 +134,28 @@ Overlapping clips can share text. Check joins and quotes against the source.
 If a provider rejects a section or returns an empty transcript, the call
 throws. You can still split the recording with transcription disabled.
 
+## Track transcription usage
+
+Pass a `metrics` object to collect totals, even when `verbose` is off. Reuse
+the same object across calls to keep a running total.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+const metrics = {};
+await splitMedia("interviews", "clips", { transcription: true, metrics });
+console.log(metrics);
+```
+
+- `totalRequests`, `totalCacheHits` and `totalErrors` count provider requests,
+  cached responses and failed transcription sections.
+- `totalInputTokens`, `totalOutputTokens` and `totalCost` include the original
+  usage of cached responses. `totalUncachedCost` estimates the cost of
+  successful fresh requests in USD. Ollama and missing usage add zero.
+  Failed requests may still incur charges.
+- `totalDurationMs` adds up original request times, including cache hits.
+  Concurrent requests may overlap.
+
 ## Resume an interrupted run
 
 By default (`skip: false`), the function throws if a planned output file
@@ -147,11 +169,16 @@ const parts = await splitMedia("data/raw", "data/parts", { skip: true });
 console.table(parts);
 ```
 
-With `skip: true`, the function keeps existing files, creates missing parts
-and returns rows for both. It computes metadata from the source without
-checking the contents of existing parts. Use a fresh output folder if you
-change the source files or split settings. When transcription is enabled,
-reconstructing clip times and text may still require a transcription request.
+With `skip: true`, the function keeps existing files and includes them in the
+results. By default it creates any missing parts.
+
+When transcription is enabled, **one existing numbered clip skips the entire
+recording** before audio preparation, cache lookup or provider requests. For
+example, if only `interview-002.wav` exists, the function returns that path
+and index with `null` for start, end, duration and transcript. It assumes the
+previous run completed and leaves gaps untouched. Other recordings are
+processed normally. Use a fresh folder for incomplete recordings or whenever
+the source or settings change.
 
 ## Documentation
 
@@ -169,14 +196,13 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:330](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L330)
+Defined in: [splitMedia.ts:393](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L393)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
 an error before any new parts are written. Set `skip: true` to keep existing
-files and create only missing parts. Skipped paths are included in the results.
-Metadata is calculated from the current inputs and settings. Use a fresh
-directory if either changes because existing files are not verified.
+files. Skipped paths are included in the results. Use a fresh directory if
+inputs or settings change because existing files are not verified.
 
 Text segments have leading and trailing whitespace removed. Internal spacing
 and line breaks are preserved. Blank text files produce no parts.
@@ -196,8 +222,10 @@ the source. A failed transcription stops processing.
 
 With transcription, clip ends favor sentence endings, pauses, then word
 or segment endings within the tolerance. Overlapping clips can repeat text.
-Clips without timed speech are still written. Setting `skip` can still
-require transcription to determine the boundaries and text of existing clips.
+Clips without timed speech are still written. With transcription and `skip: true`,
+any existing numbered clip skips the entire recording before transcription.
+Its existing clips have null timing and transcript fields. Missing clips are
+not recreated. Other files still have only their missing parts written.
 
 #### Parameters
 
@@ -239,6 +267,49 @@ between length and overlap. Use 0 for fixed timing.
 `number`
 
 ###### audio.tolerance?
+
+`number`
+
+###### metrics?
+
+\{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalUncachedCost?`: `number`; \}
+
+Pass an empty object to collect transcription totals.
+Reuse it across calls to accumulate requests, cache hits, errors, input and
+output tokens, estimated costs in USD and request time in milliseconds.
+Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
+results. Only fresh results add to `totalUncachedCost`. Missing usage counts
+as zero. Failed requests can still incur charges.
+
+###### metrics.totalCacheHits?
+
+`number`
+
+###### metrics.totalCost?
+
+`number`
+
+###### metrics.totalDurationMs?
+
+`number`
+
+###### metrics.totalErrors?
+
+`number`
+
+###### metrics.totalInputTokens?
+
+`number`
+
+###### metrics.totalOutputTokens?
+
+`number`
+
+###### metrics.totalRequests?
+
+`number`
+
+###### metrics.totalUncachedCost?
 
 `number`
 
@@ -329,10 +400,13 @@ console.log(parts.map((part) => part.path));
 ```
 
 ```ts
+const metrics = {};
 const clips = await splitMedia("interview.mp4", "clips", {
+  metrics,
   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
+console.log(metrics);
 console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
 ```
 

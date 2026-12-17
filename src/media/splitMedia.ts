@@ -1,9 +1,10 @@
-import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, join, parse, relative, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
 import clipWindows from "./helpers/clipWindows.ts";
 import transcribe, {
+  transcriptionMetrics,
   transcriptionOptions,
   transcriptionProvider,
   type TimedText,
@@ -44,6 +45,7 @@ const settings = z.strictObject({
       const options = value === true ? {} : value;
       return { ...options, provider: transcriptionProvider(options) };
     }),
+  metrics: transcriptionMetrics.optional(),
   verbose: z.boolean().default(false),
   skip: z.boolean().default(false),
 });
@@ -51,10 +53,19 @@ const settings = z.strictObject({
 type Plan = {
   options: z.output<typeof settings>;
   transcripts: Map<string, TimedText[]>;
+  skippedRecordings: Map<string, number[]>;
   started: number;
 };
 
-async function* segments({ source, type }: MediaFile, { options, transcripts }: Plan) {
+async function* segments(
+  { source, type }: MediaFile,
+  { options, transcripts, skippedRecordings }: Plan,
+) {
+  const existing = skippedRecordings.get(source);
+  if (existing) {
+    for (const index of existing) yield { index, write: undefined };
+    return;
+  }
   if (type === "text") {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       await readFile(source),
@@ -138,15 +149,35 @@ async function* segments({ source, type }: MediaFile, { options, transcripts }: 
   }
 }
 
+// Index only filenames that splitMedia can produce, including indices above 999.
+async function numberedParts(directory: string) {
+  const parts = new Map<string, number[]>();
+  for (const filename of await readdir(directory)) {
+    const { name, ext } = parse(filename);
+    const separator = name.lastIndexOf("-");
+    if (separator < 0) continue;
+    const suffix = name.slice(separator + 1);
+    const index = Number(suffix);
+    if (!Number.isSafeInteger(index) || index < 1 || String(index).padStart(3, "0") !== suffix)
+      continue;
+    const key = name.slice(0, separator) + ext;
+    const indices = parts.get(key) ?? [];
+    indices.push(index);
+    parts.set(key, indices);
+  }
+  return parts;
+}
+
 // Check each directory component so a symlink cannot redirect output.
 async function processFiles(
   files: MediaFile[],
   root: string,
   plan: Plan,
-  phase: "first" | "check" | "write",
+  phase: "recordings" | "check" | "write",
 ) {
   const { options: config } = plan;
   const checkOnly = phase !== "write";
+  const directories = new Map<string, Map<string, number[]>>();
   const results = [];
   const log = config.verbose && !checkOnly;
   let skipped = 0;
@@ -173,22 +204,44 @@ async function processFiles(
       return { path, entry };
     }
 
-    // An existing first clip is a conflict even before we pay for transcription.
-    if (phase === "first") {
-      await destination(1);
+    if (phase === "recordings") {
+      if (!config.skip) {
+        await destination(1);
+        continue;
+      }
+      let parts = directories.get(directory);
+      if (!parts) {
+        parts = await numberedParts(directory);
+        directories.set(directory, parts);
+      }
+      const indices = parts.get(name + ext);
+      if (indices) {
+        for (const index of indices) await destination(index);
+        plan.skippedRecordings.set(
+          file.source,
+          indices.sort((a, b) => a - b),
+        );
+        if (config.verbose)
+          console.log(
+            `${file.name} — Skipping transcription and splitting because ${indices.length} output ${indices.length === 1 ? "clip already exists" : "clips already exist"}`,
+          );
+      }
       continue;
     }
     const label = `[File ${position + 1} of ${files.length}] ${file.name}`;
-    if (log) console.log(`${label} — Splitting`);
-    let index = 0;
+    if (log && !plan.skippedRecordings.has(file.source)) console.log(`${label} — Splitting`);
+    let count = 0;
     let kept = 0;
     for await (const part of segments(file, plan)) {
-      const { path, entry } = await destination(++index);
+      count++;
+      const index = part.index ?? count;
+      const { path, entry } = await destination(index);
       if (checkOnly) continue;
       if (entry) {
         kept++;
         if (log) console.log(`Skipped ${relative(root, path)} — output file already exists`);
-      } else await writePart(path, part.write);
+      } else if (part.write) await writePart(path, part.write);
+      else throw new Error(`Output file disappeared during processing: ${path}`);
       results.push({
         source: file.source,
         path,
@@ -207,7 +260,7 @@ async function processFiles(
     if (log) {
       skipped += kept;
       const unit = file.type === "video" || file.type === "audio" ? "clip" : "output file";
-      const created = index - kept;
+      const created = count - kept;
       console.log(
         `${label} — ${created} ${unit}${created === 1 ? "" : "s"} created, ${kept} skipped`,
       );
@@ -238,9 +291,8 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * Split local video, audio, PDFs and UTF-8 text into files for later processing.
  * Subdirectories are preserved. By default, an existing output file causes
  * an error before any new parts are written. Set `skip: true` to keep existing
- * files and create only missing parts. Skipped paths are included in the results.
- * Metadata is calculated from the current inputs and settings. Use a fresh
- * directory if either changes because existing files are not verified.
+ * files. Skipped paths are included in the results. Use a fresh directory if
+ * inputs or settings change because existing files are not verified.
  *
  * Text segments have leading and trailing whitespace removed. Internal spacing
  * and line breaks are preserved. Blank text files produce no parts.
@@ -260,8 +312,10 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  *
  * With transcription, clip ends favor sentence endings, pauses, then word
  * or segment endings within the tolerance. Overlapping clips can repeat text.
- * Clips without timed speech are still written. Setting `skip` can still
- * require transcription to determine the boundaries and text of existing clips.
+ * Clips without timed speech are still written. With transcription and `skip: true`,
+ * any existing numbered clip skips the entire recording before transcription.
+ * Its existing clips have null timing and transcript fields. Missing clips are
+ * not recreated. Other files still have only their missing parts written.
  *
  * @example
  * ```ts
@@ -285,10 +339,13 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * ```
  * @example
  * ```ts
+ * const metrics = {};
  * const clips = await splitMedia("interview.mp4", "clips", {
+ *   metrics,
  *   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
  *   video: { seconds: 30, overlap: 5, tolerance: 5 },
  * });
+ * console.log(metrics);
  * console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
  * ```
  * @example
@@ -306,6 +363,12 @@ async function writePart(path: string, write: (path: string) => Promise<void>) {
  * words with a tolerance of 20% in words, preferring blank lines, then sentence
  * endings. Use `text: { paragraphs: 3 }` instead to group whole paragraphs.
  * Set `skip` to keep existing output files instead of throwing (default false).
+ * @param options.metrics Pass an empty object to collect transcription totals.
+ * Reuse it across calls to accumulate requests, cache hits, errors, input and
+ * output tokens, estimated costs in USD and request time in milliseconds.
+ * Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
+ * results. Only fresh results add to `totalUncachedCost`. Missing usage counts
+ * as zero. Failed requests can still incur charges.
  * @param options.verbose Log source files, transcription sections, model, timing,
  * usage, cache hits and output counts. Skipped files are listed by name with
  * the reason. Logs omit transcript text and credentials. Defaults to `false`.
@@ -351,31 +414,57 @@ export default async function splitMedia(
           credentials?: string | { email: string; privateKey: string };
           ollama?: { host: string; headers?: { [key: string]: string } };
         };
+    metrics?: {
+      totalRequests?: number;
+      totalCacheHits?: number;
+      totalErrors?: number;
+      totalInputTokens?: number;
+      totalOutputTokens?: number;
+      totalCost?: number;
+      totalUncachedCost?: number;
+      totalDurationMs?: number;
+    };
     verbose?: boolean;
     skip?: boolean;
   } = {},
 ) {
   const started = performance.now();
   const config = settings.parse(options);
+  // Zod returns a copy. Keep the caller's object so concurrent calls share totals.
+  if (options.metrics && config.metrics)
+    config.metrics = Object.assign(options.metrics, config.metrics);
   const { destination, files } = await mediaFiles(source, output);
   if (config.verbose)
     console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
-  const plan: Plan = { options: config, transcripts: new Map(), started };
-  if (
-    config.transcription?.provider === "ollama" &&
-    files.some(
-      ({ source, type }) =>
-        type === "video" || (type === "audio" && extname(source).toLowerCase() !== ".wav"),
-    )
-  ) {
-    throw new Error("Ollama transcription requires a WAV file.");
-  }
+  const plan: Plan = {
+    options: config,
+    transcripts: new Map(),
+    skippedRecordings: new Map(),
+    started,
+  };
   const created = await mkdir(destination, { recursive: true });
   const check = !created && !config.skip;
   const recordings = files.filter(({ type }) => type === "audio" || type === "video");
   if (config.transcription && recordings.length) {
-    if (check) await processFiles(recordings, destination, plan, "first");
-    await transcribe(recordings, config.transcription, plan.transcripts, config.verbose);
+    if (!created) await processFiles(recordings, destination, plan, "recordings");
+    const pending = recordings.filter(({ source }) => !plan.skippedRecordings.has(source));
+    if (
+      config.transcription.provider === "ollama" &&
+      pending.some(({ source }) => extname(source).toLowerCase() !== ".wav")
+    ) {
+      throw new Error("Ollama transcription requires a WAV file.");
+    }
+    if (pending.length) {
+      await transcribe(
+        pending,
+        config.transcription,
+        plan.transcripts,
+        config.verbose,
+        config.metrics,
+      );
+    } else if (config.verbose) {
+      console.log("Transcription skipped for all recordings. 0 requests, 0 cache hits.");
+    }
   } else if (config.verbose) {
     console.log(
       config.transcription ? "No audio or video files to transcribe." : "Transcription disabled.",

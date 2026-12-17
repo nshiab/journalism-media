@@ -8,14 +8,13 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:330](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L330)
+Defined in: [splitMedia.ts:393](https://github.com/nshiab/journalism-media/blob/v0.1.0/src/media/splitMedia.ts#L393)
 
 Split local video, audio, PDFs and UTF-8 text into files for later processing.
 Subdirectories are preserved. By default, an existing output file causes
 an error before any new parts are written. Set `skip: true` to keep existing
-files and create only missing parts. Skipped paths are included in the results.
-Metadata is calculated from the current inputs and settings. Use a fresh
-directory if either changes because existing files are not verified.
+files. Skipped paths are included in the results. Use a fresh directory if
+inputs or settings change because existing files are not verified.
 
 Text segments have leading and trailing whitespace removed. Internal spacing
 and line breaks are preserved. Blank text files produce no parts.
@@ -35,8 +34,10 @@ the source. A failed transcription stops processing.
 
 With transcription, clip ends favor sentence endings, pauses, then word
 or segment endings within the tolerance. Overlapping clips can repeat text.
-Clips without timed speech are still written. Setting `skip` can still
-require transcription to determine the boundaries and text of existing clips.
+Clips without timed speech are still written. With transcription and `skip: true`,
+any existing numbered clip skips the entire recording before transcription.
+Its existing clips have null timing and transcript fields. Missing clips are
+not recreated. Other files still have only their missing parts written.
 
 ## Parameters
 
@@ -78,6 +79,49 @@ between length and overlap. Use 0 for fixed timing.
 `number`
 
 #### audio.tolerance?
+
+`number`
+
+#### metrics?
+
+\{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalUncachedCost?`: `number`; \}
+
+Pass an empty object to collect transcription totals.
+Reuse it across calls to accumulate requests, cache hits, errors, input and
+output tokens, estimated costs in USD and request time in milliseconds.
+Tokens, `totalCost` and `totalDurationMs` include the original usage of cached
+results. Only fresh results add to `totalUncachedCost`. Missing usage counts
+as zero. Failed requests can still incur charges.
+
+#### metrics.totalCacheHits?
+
+`number`
+
+#### metrics.totalCost?
+
+`number`
+
+#### metrics.totalDurationMs?
+
+`number`
+
+#### metrics.totalErrors?
+
+`number`
+
+#### metrics.totalInputTokens?
+
+`number`
+
+#### metrics.totalOutputTokens?
+
+`number`
+
+#### metrics.totalRequests?
+
+`number`
+
+#### metrics.totalUncachedCost?
 
 `number`
 
@@ -168,10 +212,13 @@ console.log(parts.map((part) => part.path));
 ```
 
 ```ts
+const metrics = {};
 const clips = await splitMedia("interview.mp4", "clips", {
+  metrics,
   transcription: { provider: "gemini", vertex: true, concurrency: 3 },
   video: { seconds: 30, overlap: 5, tolerance: 5 },
 });
+console.log(metrics);
 console.log(clips.map(({ start, end, transcript }) => ({ start, end, transcript })));
 ```
 

@@ -24,6 +24,20 @@ export const transcriptionOptions = z.strictObject({
     .optional(),
 });
 
+const counter = z.int().nonnegative().default(0);
+const amount = z.number().nonnegative().default(0);
+
+export const transcriptionMetrics = z.object({
+  totalRequests: counter,
+  totalCacheHits: counter,
+  totalErrors: counter,
+  totalInputTokens: counter,
+  totalOutputTokens: counter,
+  totalCost: amount,
+  totalUncachedCost: amount,
+  totalDurationMs: amount,
+});
+
 type Options = z.output<typeof transcriptionOptions>;
 export type TimedText = { start: number; end: number; text: string };
 
@@ -85,6 +99,7 @@ export default async function transcribe(
   options: Options & { provider: "gemini" | "ollama" },
   transcripts: Map<string, TimedText[]>,
   verbose: boolean,
+  metrics?: z.output<typeof transcriptionMetrics>,
 ) {
   const { provider, concurrency = 1, ...settings } = options;
   const name = provider === "gemini" ? "Gemini" : "Ollama";
@@ -101,20 +116,33 @@ export default async function transcribe(
   await using directory = await mkdtempDisposable(join(tmpdir(), "journalism-media-"));
 
   async function request(source: string, path: string, section: Section, label: string) {
-    const requestOptions = verbose
-      ? {
-          ...settings,
-          beforeRequest() {
-            requests++;
-            console.log(`${label} — Transcribing with ${name}`);
-          },
-        }
-      : settings;
+    const requestOptions =
+      verbose || metrics
+        ? {
+            ...settings,
+            beforeRequest() {
+              requests++;
+              if (metrics) metrics.totalRequests++;
+              if (verbose) console.log(`${label} — Transcribing with ${name}`);
+            },
+          }
+        : settings;
     try {
       const result =
         provider === "ollama"
           ? await ai.transcribeOllama(path, requestOptions)
           : await ai.transcribeGemini(path, requestOptions);
+      if (metrics) {
+        if (result.fromCache) metrics.totalCacheHits++;
+        metrics.totalDurationMs += result.durationMs;
+        if ("words" in result) {
+          const cost = result.estimatedCost ?? 0;
+          metrics.totalInputTokens += result.promptTokenCount ?? 0;
+          metrics.totalOutputTokens += result.outputTokenCount ?? 0;
+          metrics.totalCost += cost;
+          if (!result.fromCache) metrics.totalUncachedCost += cost;
+        }
+      }
       const units = "segments" in result ? result.segments : result.words;
       section.units = units
         .map(({ text, start, end }) => ({
@@ -135,6 +163,7 @@ export default async function transcribe(
         }
       }
     } catch (cause) {
+      if (metrics) metrics.totalErrors++;
       if (verbose) console.log(`${label} — Transcription failed`);
       const message = cause instanceof Error ? cause.message : String(cause);
       // Stop scheduling immediately, even while this section's file is being removed.

@@ -1,4 +1,5 @@
 import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { BufferSource, Input, MP4, WAVE } from "mediabunny";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -43,6 +44,7 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
       vertex: false,
       apiKey: "test",
       model: "gemini-transcribe-1",
+      cache: false,
     },
   });
   expect(fetch).toHaveBeenCalledOnce();
@@ -102,7 +104,8 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     return Response.json({ task: "transcribe", duration: 602.5, text, segments });
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  const options = { transcription: true, verbose: true };
+  const metrics = {};
+  const options = { transcription: true, verbose: true, metrics };
   // Retry a failed second window without retranscribing or writing the first one.
   await expect(splitMedia("long.wav", "audio", options)).rejects.toThrow(/503/);
   expect(lengths).toEqual([602.5, 602.5]);
@@ -137,6 +140,16 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   ]);
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing/);
   expect(lengths).toEqual([602.5, 602.5, 602.5]);
+  expect(metrics).toEqual({
+    totalRequests: 3,
+    totalCacheHits: 1,
+    totalErrors: 1,
+    totalDurationMs: numericValue,
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    totalCost: 0,
+    totalUncachedCost: 0,
+  });
   expect(rows[0]).toMatchObject({ start: 0, end: 32, transcript: "Opening." });
   const shared = rows.filter((row) => row.transcript?.includes("Shared."));
   expect(shared.length).toBeGreaterThan(0);
@@ -147,8 +160,16 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   }
   expect(rows.at(-1)).toMatchObject({ end: 1200, transcript: "Closing." });
   log.mockClear();
-  expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(rows);
-  expect(log).toHaveBeenCalledWith("Transcription complete. 0 Ollama requests, 2 cache hits.");
+  const previous = { ...metrics };
+  expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(
+    rows.map((row) => ({ ...row, start: null, end: null, duration: null, transcript: null })),
+  );
+  expect(metrics).toEqual(previous);
+  expect(log).toHaveBeenCalledWith(
+    "Transcription skipped for all recordings. 0 requests, 0 cache hits.",
+  );
+  expect(log).toHaveBeenCalledWith("Skipped long-001.wav — output file already exists");
+  expect(log).not.toHaveBeenCalledWith("long.wav — Preparing audio");
   expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Transcribing with"));
   expect(log).toHaveBeenCalledWith(
     `[File 1 of 1] long.wav — 0 clips created, ${rows.length} skipped`,
@@ -213,14 +234,12 @@ test("distinguishes one transcription request from five video clips and a text f
   vi.stubGlobal("fetch", fetch);
   await copyFile("test/data/media/blue.mp4", "interview.mp4");
   await writeFile("notes.txt", "Private notes");
+  const transcription = { apiKey: "private-key", vertex: false, model: "gemini-transcribe-1" };
+  const metrics = { totalRequests: 4, totalCost: 0, totalDurationMs: 0 };
   await splitMedia(["interview.mp4", "notes.txt"], "mixed", {
     verbose: true,
-    transcription: {
-      apiKey: "private-key",
-      vertex: false,
-      model: "gemini-transcribe-1",
-      cache: false,
-    },
+    transcription,
+    metrics,
   });
   expect(fetch).toHaveBeenCalledOnce();
   expect(log.mock.calls.slice(0, -1)).toEqual([
@@ -251,4 +270,92 @@ test("distinguishes one transcription request from five video clips and a text f
   expect(log).toHaveBeenLastCalledWith(
     expect.stringContaining("6 output files created, 0 skipped."),
   );
+  const { totalCost, totalDurationMs } = metrics;
+  expect(totalCost).toBeGreaterThan(0);
+  expect(metrics.totalRequests).toBe(5);
+  log.mockClear();
+  await splitMedia("interview.mp4", "other", { transcription, metrics });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(log).not.toHaveBeenCalled();
+  expect(metrics).toEqual({
+    totalRequests: 5,
+    totalCacheHits: 1,
+    totalErrors: 0,
+    totalInputTokens: 6050,
+    totalOutputTokens: 4,
+    totalCost: totalCost * 2,
+    totalUncachedCost: totalCost,
+    totalDurationMs: totalDurationMs * 2,
+  });
+});
+
+test("metrics accumulate concurrent requests without verbose logging", async () => {
+  const words = [{ word: "News.", startOffset: "1s", endOffset: "2s" }];
+  const parts = [{ audioTranscription: { text: "News.", words } }];
+  const fetch = vi.fn(async () =>
+    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const metrics = { totalInputTokens: 100 };
+  const transcription = {
+    apiKey: "test",
+    vertex: false,
+    model: "test",
+    cache: false,
+    concurrency: 2,
+  };
+  await splitMedia(["test/data/media/blue.mp4", "test/data/media/tone.mp3"], "parallel", {
+    transcription,
+    metrics,
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(metrics).toEqual({
+    totalRequests: 2,
+    totalCacheHits: 0,
+    totalErrors: 0,
+    totalInputTokens: 100,
+    totalOutputTokens: 0,
+    totalCost: 0,
+    totalUncachedCost: 0,
+    totalDurationMs: numericValue,
+  });
+});
+
+test("any numbered clip skips its recording before transcription and keeps the actual indices", async () => {
+  await mkdir("batch/sub", { recursive: true });
+  await mkdir("clips/sub", { recursive: true });
+  await writeFile("batch/sub/already-done.wav", "must never be opened as media");
+  await copyFile("test/data/media/tone.mp3", "batch/sub/new.mp3");
+  await writeFile("clips/sub/already-done-1000.wav", "existing");
+  await writeFile("clips/sub/already-done-002.wav", "existing");
+  await writeFile("clips/sub/new-000.mp3", "unrelated");
+  await writeFile("clips/sub/new-001.wav", "other extension");
+  await writeFile("clips/sub/new-1.mp3", "unrelated");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const words = [{ word: "News.", startOffset: "1s", endOffset: "2s" }];
+  const parts = [{ audioTranscription: { text: "News.", words } }];
+  const fetch = vi.fn(async () =>
+    Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const metrics = {};
+  const rows = await splitMedia("batch", "clips", {
+    skip: true,
+    verbose: true,
+    metrics,
+    transcription: { apiKey: "test", vertex: false, model: "test", cache: false },
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(metrics).toMatchObject({ totalRequests: 1, totalCacheHits: 0, totalErrors: 0 });
+  expect(rows.slice(0, 3).map((row) => [basename(row.path), row.index, row.transcript])).toEqual([
+    ["already-done-002.wav", 2, null],
+    ["already-done-1000.wav", 1000, null],
+    ["new-001.mp3", 1, "News."],
+  ]);
+  expect(log.mock.calls[1]).toEqual([
+    expect.stringContaining(
+      "Skipping transcription and splitting because 2 output clips already exist",
+    ),
+  ]);
+  expect(await readdir("clips/sub")).not.toContain("already-done-001.wav");
 });
