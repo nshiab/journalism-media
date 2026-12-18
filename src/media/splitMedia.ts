@@ -70,6 +70,8 @@ const settings = z.strictObject({
   skip: z.boolean().default(true),
 });
 
+const textContentFile = "textContent.md";
+
 const metadata = z.array(
   z.strictObject({
     source: z.string(),
@@ -82,8 +84,7 @@ const metadata = z.array(
     pageStart: z.int().positive().nullable(),
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
-    transcription: z.string().nullable(),
-    extraction: z.string().nullable(),
+    textContent: z.string().min(1).nullable(),
   }),
 );
 
@@ -103,7 +104,11 @@ async function* segments(
       await readFile(source),
     );
     for (const part of splitText(text, options.text)) {
-      yield { words: part.words, write: (path: string) => writeFile(path, part.text) };
+      yield {
+        words: part.words,
+        textContent: part.text,
+        write: (path: string) => writeFile(path, part.text),
+      };
     }
     return;
   }
@@ -154,7 +159,7 @@ async function* segments(
         start: clip.start,
         end: clip.end,
         duration: clip.duration,
-        transcription: clip.transcript,
+        textContent: clip.transcript,
         async write(path: string) {
           const format =
             type === "video"
@@ -203,7 +208,6 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
 
 function validPart(row: Rows[number]) {
   const { start, end, duration, pageStart, pageEnd, words } = row;
-  if (row.type !== "pdf" && row.type !== "image" && row.extraction != null) return false;
   if (row.type === "audio" || row.type === "video") {
     return (
       start !== null &&
@@ -214,23 +218,21 @@ function validPart(row: Rows[number]) {
       words === null
     );
   }
-  if (start !== null || end !== null || duration !== null || row.transcription != null)
-    return false;
+  if (start !== null || end !== null || duration !== null) return false;
   if (row.type === "pdf")
     return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
   return (
     pageStart === null &&
     pageEnd === null &&
-    (row.type === "image" ? words === null : words !== null)
+    (row.type === "image" ? words === null : words !== null && row.textContent !== null)
   );
 }
 
 async function restore(file: MediaFile, directory: string, config: z.output<typeof settings>) {
   const outputs = new Set<string>();
   const recording = file.type === "audio" || file.type === "video";
-  const document = file.type === "image" || file.type === "pdf";
-  const markdown = recording ? "transcription.md" : document ? "extraction.md" : undefined;
-  const generating = recording ? config.transcription : document && config.extraction;
+  const markdown = file.type === "text" ? undefined : textContentFile;
+  const generating = recording ? config.transcription : markdown && config.extraction;
   let partCount = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const name = entry.name;
@@ -251,7 +253,7 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       ? mediaMetrics.parse(JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")))
       : undefined;
   // An image with no visible text still has an extraction file.
-  const usedAI = Boolean(usage && (usage.totalRequests || usage.totalCacheHits));
+  const usedAI = Boolean(markdown && usage && (usage.totalRequests || usage.totalCacheHits));
   function repair(missing: string, generated: boolean) {
     if (generated && !generating) {
       const option = recording ? "transcription" : "extraction";
@@ -285,9 +287,7 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
-  const generated =
-    Boolean(markdown) &&
-    (usedAI || rows.some((row) => row.transcription !== null || row.extraction !== null));
+  const generated = usedAI || (Boolean(markdown) && rows.some((row) => row.textContent !== null));
   for (const row of rows) {
     const name = partName(file, row.index);
     if (!outputs.has(name)) return repair(name, generated);
@@ -324,12 +324,11 @@ async function writeSource(
       pageStart: part.pageStart ?? null,
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
-      transcription: part.transcription ?? null,
-      extraction: null,
+      textContent: part.textContent ?? null,
     });
   }
   if (transcript?.sections) {
-    await writeFile(join(temporary.path, "transcription.md"), formatTranscription(transcript));
+    await writeFile(join(temporary.path, textContentFile), formatTranscription(transcript));
   }
   const usage = transcript?.metrics ?? mediaMetrics.parse({});
   const { type } = file;
@@ -342,11 +341,11 @@ async function writeSource(
             ? `Page ${row.pageStart}`
             : `Pages ${row.pageStart}–${row.pageEnd}`;
       const label = heading ? `${file.name} — ${heading}` : file.name;
-      row.extraction = await extract(join(temporary.path, basename(row.path)), type, label, usage);
-      return [heading && `# ${heading}`, row.extraction].filter(Boolean).join("\n\n");
+      row.textContent = await extract(join(temporary.path, basename(row.path)), type, label, usage);
+      return [heading && `# ${heading}`, row.textContent].filter(Boolean).join("\n\n");
     });
     const content = blocks.join("\n\n");
-    await writeFile(join(temporary.path, "extraction.md"), content ? content + "\n" : "");
+    await writeFile(join(temporary.path, textContentFile), content ? content + "\n" : "");
   }
   await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
@@ -385,14 +384,14 @@ async function writeSource(
  * Transcription adjusts cuts to favor sentence endings, pauses, then word or
  * segment endings. Overlapping clips can share text. When a cut falls inside
  * an Ollama segment, clip text assumes the words are evenly spaced.
- * Each transcribed recording gets one `transcription.md` with timestamps
+ * Each transcribed recording gets one `textContent.md` with timestamps
  * from the original recording.
  * Audio over 15 minutes is transcribed in roughly ten-minute sections with
  * five seconds of overlap. With diarization enabled, speaker labels restart
  * in each section. Check quotes and speaker identities against the recording.
  *
  * Extraction sends each image or PDF part to a model to read visible text
- * and tables as Markdown. Each source gets one `extraction.md` with page
+ * and tables as Markdown. Each source gets one `textContent.md` with page
  * headings for PDFs. Check quotations and figures against the original.
  *
  * @example
@@ -430,7 +429,7 @@ async function writeSource(
  * const clips = await splitMedia("interview.wav", "clips", {
  *   transcription: { provider: "ollama" },
  * });
- * console.log(clips[0]?.transcription);
+ * console.log(clips[0]?.textContent);
  * ```
  *
  * @example
@@ -441,7 +440,7 @@ async function writeSource(
  * const pages = await splitMedia("report.pdf", "parts", {
  *   extraction: { provider: "gemini", vertex: true, concurrency: 3 },
  * });
- * console.log(pages[0]?.extraction);
+ * console.log(pages[0]?.textContent);
  * ```
  *
  * @param source - File, folder, glob or array of paths. Folders are searched
@@ -493,8 +492,9 @@ async function writeSource(
  * @returns Rows sorted by source path, then part number. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
  * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
- * count. Every row includes `transcription` for plain speech text and
- * `extraction` for Markdown from images or PDF parts. Missing values are `null`.
+ * count. `textContent` contains the trimmed segment for TXT and MD files, plain
+ * speech for transcribed clips or extracted Markdown for images and PDF parts.
+ * It is `null` when no text is available.
  * @category Media
  */
 export default async function splitMedia(

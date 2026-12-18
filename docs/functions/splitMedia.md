@@ -28,14 +28,14 @@ To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
 Transcription adjusts cuts to favor sentence endings, pauses, then word or
 segment endings. Overlapping clips can share text. When a cut falls inside
 an Ollama segment, clip text assumes the words are evenly spaced.
-Each transcribed recording gets one `transcription.md` with timestamps
+Each transcribed recording gets one `textContent.md` with timestamps
 from the original recording.
 Audio over 15 minutes is transcribed in roughly ten-minute sections with
 five seconds of overlap. With diarization enabled, speaker labels restart
 in each section. Check quotes and speaker identities against the recording.
 
 Extraction sends each image or PDF part to a model to read visible text
-and tables as Markdown. Each source gets one `extraction.md` with page
+and tables as Markdown. Each source gets one `textContent.md` with page
 headings for PDFs. Check quotations and figures against the original.
 
 ## Parameters
@@ -240,8 +240,9 @@ Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds 
 Rows sorted by source path, then part number. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
 and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count. Every row includes `transcription` for plain speech text and
-`extraction` for Markdown from images or PDF parts. Missing values are `null`.
+count. `textContent` contains the trimmed segment for TXT and MD files, plain
+speech for transcribed clips or extracted Markdown for images and PDF parts.
+It is `null` when no text is available.
 
 ## Examples
 
@@ -277,7 +278,7 @@ import { splitMedia } from "@nshiab/journalism-media";
 const clips = await splitMedia("interview.wav", "clips", {
   transcription: { provider: "ollama" },
 });
-console.log(clips[0]?.transcription);
+console.log(clips[0]?.textContent);
 ```
 
 ```ts
@@ -287,5 +288,5 @@ import { splitMedia } from "@nshiab/journalism-media";
 const pages = await splitMedia("report.pdf", "parts", {
   extraction: { provider: "gemini", vertex: true, concurrency: 3 },
 });
-console.log(pages[0]?.extraction);
+console.log(pages[0]?.textContent);
 ```

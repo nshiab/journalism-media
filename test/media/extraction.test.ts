@@ -56,8 +56,8 @@ test("images keep their filenames and bytes with extraction off", async () => {
       index: 1,
       words: null,
       pageStart: null,
+      textContent: null,
     });
-    expect(row.extraction).toBeNull();
     expect(await readFile(row.path, "utf8")).toBe(name);
   }
   expect(await splitMedia("photos", "copies")).toEqual(rows);
@@ -84,7 +84,7 @@ test("extracts the actual PDF parts, preserves order, restores metrics and repai
   const options = { pdf: { pages: 2 }, extraction: { ...gemini, concurrency: 2 }, verbose: true };
   const rows = await splitMedia("report.pdf", "extract", { ...options, metrics });
   expect(sizes.sort((a, b) => a - b)).toEqual([1, 2]);
-  expect(rows.map((row) => [row.pageStart, row.pageEnd, row.extraction])).toEqual([
+  expect(rows.map((row) => [row.pageStart, row.pageEnd, row.textContent])).toEqual([
     [1, 2, table],
     [3, 3, null],
   ]);
@@ -97,7 +97,7 @@ test("extracts the actual PDF parts, preserves order, restores metrics and repai
   });
   expect(metrics.totalCost).toBeGreaterThan(0);
   const folder = "extract/report.pdf";
-  expect(await readFile(folder + "/extraction.md", "utf8")).toBe(
+  expect(await readFile(folder + "/textContent.md", "utf8")).toBe(
     "# Pages 1–2\n\n" + table + "\n\n# Page 3\n",
   );
   expect(JSON.parse(await readFile(folder + "/metadata.json", "utf8"))).toEqual(rows);
@@ -113,7 +113,7 @@ test("extracts the actual PDF parts, preserves order, restores metrics and repai
     totalUncachedCost: 0,
     totalRequests: 0,
   });
-  for (const missing of ["extraction.md", "report-001.pdf", "metadata.json"]) {
+  for (const missing of ["textContent.md", "report-001.pdf", "metadata.json"]) {
     await rm(join(folder, missing));
     const repair = {};
     expect(await splitMedia("report.pdf", "extract", { ...options, metrics: repair })).toEqual(
@@ -165,17 +165,18 @@ test("Ollama receives local image bytes, handles blank images and shares the lim
   const metrics = {};
   const rows = await splitMedia("scans", "scanned", { extraction: { concurrency: 2 }, metrics });
   expect(peak).toBe(2);
-  expect(rows.map((row) => row.extraction)).toEqual(["a", null, "c"]);
-  expect(await readFile("scanned/sub/b.png/extraction.md", "utf8")).toBe("");
-  expect(await readFile("scanned/sub/a.png/extraction.md", "utf8")).toBe("a\n");
+  expect(rows.map((row) => row.textContent)).toEqual(["a", null, "c"]);
+  expect(await readFile("scanned/sub/b.png/textContent.md", "utf8")).toBe("");
+  expect(await readFile("scanned/sub/a.png/textContent.md", "utf8")).toBe("a\n");
   expect(metrics).toMatchObject({
     totalRequests: 3,
     totalInputTokens: 12,
     totalOutputTokens: 6,
     totalCost: 0,
   });
-  await rm("scanned/sub/b.png/extraction.md");
+  await rm("scanned/sub/b.png/textContent.md");
   expect(await splitMedia("scans", "scanned", { extraction: true })).toEqual(rows);
+  expect(await readFile("scanned/sub/b.png/textContent.md", "utf8")).toBe("");
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
@@ -220,23 +221,26 @@ test("malformed output fails the source and stops queued work without caching th
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(await readdir("failed")).toEqual([]);
   const rows = await splitMedia("failure.pdf", "failed", options);
-  expect(rows.map((row) => row.extraction)).toEqual([table, table, table]);
+  expect(rows.map((row) => row.textContent)).toEqual([table, table, table]);
   expect(fetch).toHaveBeenCalledTimes(4);
 });
 
 test("a repair protects handwritten extraction notes", async () => {
   await writeFile("manual.png", "image");
   const [row] = await splitMedia("manual.png", "manual");
-  await writeFile("manual/manual.png/extraction.md", "Private notes");
+  const path = "manual/manual.png/textContent.md";
+  await writeFile(path, "Private notes");
   await rm(row.path);
   await expect(splitMedia("manual.png", "manual", { extraction: gemini })).rejects.toThrow(
-    /Cannot overwrite/,
+    /Cannot overwrite.*textContent\.md/,
   );
   expect(fetch).not.toHaveBeenCalled();
-  expect(await readFile("manual/manual.png/extraction.md", "utf8")).toBe("Private notes");
+  expect(await readFile(path, "utf8")).toBe("Private notes");
+  expect(await splitMedia("manual.png", "manual")).toEqual([row]);
+  expect(await readFile(path, "utf8")).toBe("Private notes");
 });
 
-test("one batch keeps transcripts and extractions separate and combines their usage", async () => {
+test("a mixed batch shares one textContent column and combines AI usage", async () => {
   await writeFile("picture.jpg", "photo");
   await writeFile("story.txt", "Text file");
   const sources = ["picture.jpg", "story.txt", "test/data/media/tone.mp3"];
@@ -272,20 +276,22 @@ test("one batch keeps transcripts and extractions separate and combines their us
     extraction: true,
     metrics,
   });
-  expect(rows.find((row) => row.type === "image")).toMatchObject({
-    extraction: "Printed sign",
-    transcription: null,
-  });
-  expect(rows.find((row) => row.type === "audio")).toMatchObject({
-    extraction: null,
-    transcription: "Hello.",
-  });
-  expect(rows.find((row) => row.type === "text")).toMatchObject({
-    extraction: null,
-    transcription: null,
-  });
-  expect(rows.some((row) => "text" in row)).toBe(false);
-  expect(await readFile("both/tone.mp3/transcription.md", "utf8")).toContain("Hello.");
+  expect(rows.find((row) => row.type === "image")?.textContent).toBe("Printed sign");
+  expect(rows.find((row) => row.type === "audio")?.textContent).toBe("Hello.");
+  expect(rows.find((row) => row.type === "text")?.textContent).toBe("Text file");
+  for (const row of rows) {
+    expect(row).not.toHaveProperty("text");
+    expect(row).not.toHaveProperty("transcription");
+    expect(row).not.toHaveProperty("extraction");
+  }
+  expect(await readFile("both/tone.mp3/textContent.md", "utf8")).toContain("Hello.");
+  expect(await readFile("both/picture.jpg/textContent.md", "utf8")).toBe("Printed sign\n");
+  for (const source of sources) {
+    const files = await readdir(join("both", basename(source)));
+    expect(files.filter((name) => name.endsWith(".md"))).toEqual(
+      source === "story.txt" ? [] : ["textContent.md"],
+    );
+  }
   expect(metrics).toMatchObject({ totalRequests: 2, totalInputTokens: 13, totalOutputTokens: 7 });
   const restored = {};
   expect(await splitMedia(sources, "both", { metrics: restored })).toEqual(rows);
@@ -328,10 +334,7 @@ test("restored and newly extracted rows have the same columns for SDA", async ()
   fetch.mockResolvedValueOnce(reply({ text: "A quotation" }));
   const rows = await splitMedia("sources", "parts", { extraction: gemini });
   expect(Object.keys(rows[0])).toEqual(Object.keys(rows[1]));
-  expect(rows.map((r) => [r.transcription, r.extraction])).toEqual([
-    [null, null],
-    [null, "A quotation"],
-  ]);
+  expect(rows.map((row) => row.textContent)).toEqual(["notes", "A quotation"]);
   expect(await splitMedia("sources", "parts")).toEqual(rows);
 });
 

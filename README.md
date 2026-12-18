@@ -29,6 +29,9 @@ const parts = await splitMedia("data/raw", "data/parts");
 console.table(parts);
 ```
 
+Each row includes `textContent` with the text of the part, its transcription
+or extracted Markdown. It is `null` when no text is available.
+
 Each source gets its own folder. Completed folders are reused by default,
 so choose a new output folder when changing inputs or settings.
 
