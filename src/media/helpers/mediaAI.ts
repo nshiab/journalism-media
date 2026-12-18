@@ -6,6 +6,10 @@ export const extractionOptions = z.strictObject({
   provider: providerName.optional(),
   model: z.string().min(1).optional(),
   concurrency: z.int().positive().optional(),
+  retry: z.int().nonnegative().optional(),
+  retryCheck: z
+    .custom<(error: unknown) => boolean | Promise<boolean>>((value) => typeof value === "function")
+    .optional(),
   cache: z.boolean().optional(),
   apiKey: z.string().optional(),
   vertex: z.boolean().optional(),
@@ -28,8 +32,10 @@ const amount = z.number().nonnegative().default(0);
 
 export const mediaMetrics = z.object({
   totalRequests: counter,
+  totalRetries: counter,
   totalCacheHits: counter,
   totalErrors: counter,
+  totalFailures: counter,
   totalInputTokens: counter,
   totalOutputTokens: counter,
   totalCost: amount,

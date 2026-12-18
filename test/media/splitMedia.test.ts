@@ -33,6 +33,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     pageEnd: null,
     words: 1,
     textContent: "Hello",
+    error: null,
   });
   expect(await run()).toEqual(rows);
   expect(await splitMedia("folder/*", "shallow")).toHaveLength(1);
@@ -378,4 +379,62 @@ test("fractional cuts do not write an extra empty WAV file", async () => {
   expect(rows).toHaveLength(10);
   expect(rows.at(-1)?.end).toBe(1);
   for (const row of rows) expect((await readFile(row.path)).length).toBeGreaterThan(44);
+});
+
+test("quiet mixed batches warn once per unresolved request, even when reading partial results", async () => {
+  await mkdir("incoming/recordings", { recursive: true });
+  const audio = join("incoming", "recordings", "meeting.wav");
+  await writeFile(audio, wav(65));
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  pdf.addPage();
+  await writeFile("incoming/report.pdf", await pdf.save());
+  await writeFile("incoming/story.txt", "Still processed");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ error: { code: 503, message: "private provider message" } }, { status: 503 }),
+    );
+  try {
+    const metrics = {};
+    const options = { apiKey: "private-key", vertex: false, model: "test", retry: 0 };
+    const rows = await splitMedia("incoming", "parts", {
+      extraction: options,
+      transcription: options,
+      pdf: { pages: 2 },
+      metrics,
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(rows.filter((row) => row.error)).toHaveLength(4);
+    expect(rows.at(-1)).toMatchObject({ textContent: "Still processed", error: null });
+    expect(metrics).toMatchObject({
+      totalRequests: 2,
+      totalErrors: 2,
+      totalRetries: 0,
+      totalFailures: 2,
+    });
+    expect(warn).toHaveBeenCalledOnce();
+    const message = warn.mock.calls[0].join(" ");
+    expect(message).toContain("2 unresolved failures");
+    expect(message).toContain(audio);
+    expect(message).toContain("Section 1");
+    expect(message).toContain("Pages 1–2");
+    expect(message).toContain(join("parts", "report.pdf", "report-001.pdf"));
+    expect(message).not.toContain(process.cwd());
+    expect(message).not.toContain("private");
+    const restored = {};
+    expect(await splitMedia("incoming", "parts", { metrics: restored })).toEqual(rows);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(restored).toMatchObject({
+      totalRequests: 0,
+      totalRetries: 0,
+      totalFailures: 0,
+      totalErrors: 0,
+    });
+  } finally {
+    fetch.mockRestore();
+    warn.mockRestore();
+  }
 });

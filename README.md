@@ -33,10 +33,35 @@ Each row includes `textContent` with the text of the part, its transcription
 or extracted Markdown. It is `null` when no text is available.
 
 Each source gets its own folder. Completed folders are reused by default.
-Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
+Use a fresh folder if inputs, model settings or the metadata format change.
 
 Splitting runs locally. For optional transcription or text extraction with
 Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
+
+Both AI operations retry temporary errors twice by default. If a request
+still fails, the remaining work continues. Check `error` on each row to
+distinguish a failed request from a blank page or silent clip. A final warning
+lists relative paths and affected pages or recording sections, even with
+`verbose: false`.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+// Configure your provider and models before running.
+const metrics = {};
+const rows = await splitMedia("data/raw", "data/parts", {
+  transcription: { concurrency: 3, retry: 2 },
+  extraction: { concurrency: 5, retry: 2 },
+  metrics,
+  verbose: true,
+});
+console.table(rows.filter((row) => row.error));
+console.table(metrics);
+```
+
+Rerun with the same options and output folder to recover failed parts.
+Successful pages and recording sections are reused even with `cache: false`.
+Set `retry: 0` to disable automatic retries within a run.
 
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.

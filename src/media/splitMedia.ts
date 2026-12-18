@@ -8,16 +8,17 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, extname, join, parse, sep } from "node:path";
+import { basename, dirname, extname, join, parse, relative, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
 import formatTranscription from "./helpers/formatTranscription.ts";
 import clipWindows from "./helpers/clipWindows.ts";
-import transcribe, { type Transcript } from "./helpers/transcribe.ts";
+import transcribe, { partialTranscript, type Transcript } from "./helpers/transcribe.ts";
 import {
   extractionOptions,
   mediaMetrics,
   mediaProvider,
+  type Metrics,
   transcriptionOptions,
 } from "./helpers/mediaAI.ts";
 import createExtractor, { type Extractor, mapLimited } from "./helpers/extract.ts";
@@ -71,6 +72,7 @@ const settings = z.strictObject({
 });
 
 const textContentFile = "textContent.md";
+const partialFile = "partial-transcript.json";
 
 const metadata = z.array(
   z.strictObject({
@@ -85,10 +87,47 @@ const metadata = z.array(
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
     textContent: z.string().min(1).nullable(),
+    error: z.string().min(1).nullable(),
   }),
 );
 
 type Rows = z.output<typeof metadata>;
+type Repair = { outputs: Set<string>; rows?: Rows; usage?: Metrics };
+
+// Reused results contribute their original usage without replaying requests or errors.
+function addSavedUsage(totals: Metrics, saved: Metrics) {
+  totals.totalInputTokens += saved.totalInputTokens;
+  totals.totalOutputTokens += saved.totalOutputTokens;
+  totals.totalCost += saved.totalCost;
+  totals.totalDurationMs += saved.totalDurationMs;
+}
+
+function pageLabel(row: Rows[number]) {
+  if (row.pageStart === null) return "";
+  return row.pageStart === row.pageEnd
+    ? `Page ${row.pageStart}`
+    : `Pages ${row.pageStart}–${row.pageEnd}`;
+}
+
+function warnFailures(rows: Rows) {
+  // One failed section can affect many clips. Report it once at its source time.
+  const failures = new Set<string>();
+  for (const row of rows) {
+    if (!row.error) continue;
+    const source = relative(process.cwd(), row.source);
+    const part =
+      row.type === "pdf" || row.type === "image" ? relative(process.cwd(), row.path) : "";
+    for (const error of row.error.split("\n")) {
+      failures.add([source, pageLabel(row), error, part].filter(Boolean).join(" — "));
+    }
+  }
+  if (failures.size) {
+    const count = failures.size;
+    console.warn(
+      `splitMedia completed with ${count} unresolved failure${count === 1 ? "" : "s"}.\n- ${[...failures].join("\n- ")}`,
+    );
+  }
+}
 
 async function* segments(
   { source, type }: MediaFile,
@@ -160,6 +199,11 @@ async function* segments(
         end: clip.end,
         duration: clip.duration,
         textContent: clip.transcript,
+        error:
+          transcript?.failures
+            .filter(({ start, end }) => start < clip.end && end > clip.start)
+            .map(({ error }) => error)
+            .join("\n") || null,
         async write(path: string) {
           const format =
             type === "video"
@@ -219,6 +263,7 @@ function validPart(row: Rows[number]) {
     );
   }
   if (start !== null || end !== null || duration !== null) return false;
+  if (row.error && (row.type === "text" || row.textContent !== null)) return false;
   if (row.type === "pdf")
     return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
   return (
@@ -244,6 +289,7 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       !part &&
       name !== "metadata.json" &&
       name !== "metrics.json" &&
+      !(recording && name === partialFile) &&
       !(option && name === textContentFile)
     )
       continue;
@@ -259,7 +305,16 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       : undefined;
   // An image with no visible text still has an extraction file.
   const usedAI = Boolean(option && usage && (usage.totalRequests || usage.totalCacheHits));
-  function repair(missing: string, generated: boolean) {
+  function repair(missing: string, generated: boolean, failedRows?: Rows) {
+    // An interrupted publication can leave saved sections and metrics but no metadata.
+    const reuseSections =
+      outputs.has(partialFile) &&
+      (failedRows !== undefined || (missing === "metadata.json" && usedAI));
+    if (outputs.has(partialFile) && !reuseSections) {
+      throw new Error(
+        `Cannot overwrite ${join(directory, partialFile)}. Use a fresh output directory.`,
+      );
+    }
     if (option && generated && !config[option]) {
       throw new Error(`To repair ${file.name}, enable ${option} or use a fresh output directory.`);
     }
@@ -268,7 +323,8 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
         `Cannot overwrite ${join(directory, textContentFile)}. Use a fresh output directory.`,
       );
     }
-    return { outputs, missing };
+    const reuseUsage = recording ? reuseSections : failedRows?.some((row) => row.error === null);
+    return { outputs, missing, rows: failedRows, usage: reuseUsage ? usage : undefined };
   }
   if (!outputs.has("metadata.json")) {
     if (partCount && !outputs.has("metrics.json"))
@@ -291,7 +347,19 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
-  const generated = usedAI || (Boolean(option) && rows.some((row) => row.textContent !== null));
+  const failed = rows.some((row) => row.error !== null);
+  const generated =
+    usedAI || failed || (Boolean(option) && rows.some((row) => row.textContent !== null));
+  if (failed && option && config[option]) {
+    // A failed request alone does not authorize deleting untracked numbered files.
+    if (partCount > rows.filter((row) => outputs.has(partName(file, row.index))).length) {
+      throw new Error(`Incomplete metadata for ${file.name}.`);
+    }
+    if (file.type === "pdf" && rows.some((row, i) => row.pageStart !== i * config.pdf.pages + 1)) {
+      throw new Error(`Page settings changed for ${file.name}. Use a fresh output directory.`);
+    }
+    return repair("AI results", true, rows);
+  }
   for (const row of rows) {
     const name = partName(file, row.index);
     if (!outputs.has(name)) return repair(name, generated);
@@ -307,7 +375,7 @@ async function writeSource(
   root: string,
   config: z.output<typeof settings>,
   transcript?: Transcript,
-  previous?: Set<string>,
+  repair?: Repair,
   extract?: Extractor,
 ) {
   const directory = await outputFolder(root, file, true);
@@ -316,7 +384,16 @@ async function writeSource(
   for await (const part of segments(file, config, transcript)) {
     const index = rows.length + 1;
     const filename = partName(file, index);
-    await part.write(join(temporary.path, filename));
+    // A PDF retry needs the failed parts only. Leave successful files in place.
+    if (
+      file.type === "pdf" &&
+      repair?.rows?.[index - 1]?.error === null &&
+      repair.outputs.has(filename)
+    ) {
+      repair.outputs.delete(filename);
+    } else {
+      await part.write(join(temporary.path, filename));
+    }
     rows.push({
       source: file.source,
       path: join(directory, filename),
@@ -329,35 +406,58 @@ async function writeSource(
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
       textContent: part.textContent ?? null,
+      error: part.error ?? null,
     });
   }
   if (transcript?.sections) {
     await writeFile(join(temporary.path, textContentFile), formatTranscription(transcript));
   }
+  if (transcript?.partial) {
+    await writeFile(join(temporary.path, partialFile), JSON.stringify(transcript.partial) + "\n");
+  }
   const usage = transcript?.metrics ?? mediaMetrics.parse({});
+  if (repair?.usage) addSavedUsage(usage, repair.usage);
   const { type } = file;
   if (extract && (type === "pdf" || type === "image")) {
-    const blocks = await mapLimited(rows, config.extraction?.concurrency ?? 1, async (row) => {
-      const heading =
-        type === "image"
-          ? ""
-          : row.pageStart === row.pageEnd
-            ? `Page ${row.pageStart}`
-            : `Pages ${row.pageStart}–${row.pageEnd}`;
+    const saved = repair?.rows;
+    if (
+      saved &&
+      (saved.length !== rows.length ||
+        rows.some(
+          (row, i) => row.pageStart !== saved[i].pageStart || row.pageEnd !== saved[i].pageEnd,
+        ))
+    ) {
+      throw new Error(`Parts changed for ${file.name}. Use a fresh output directory.`);
+    }
+    const blocks = await mapLimited(rows, config.extraction?.concurrency ?? 1, async (row, i) => {
+      const heading = pageLabel(row);
       const label = heading ? `${file.name} — ${heading}` : file.name;
-      row.textContent = await extract(join(temporary.path, basename(row.path)), type, label, usage);
-      return [heading && `# ${heading}`, row.textContent].filter(Boolean).join("\n\n");
+      // A blank page with no error was successfully processed, too.
+      if (saved && saved[i].error === null) {
+        row.textContent = saved[i].textContent;
+        if (config.verbose) console.log(`${label} — Reused saved extraction`);
+      } else {
+        const result = await extract(join(temporary.path, basename(row.path)), type, label, usage);
+        row.textContent = result.textContent;
+        row.error = result.error;
+      }
+      return [heading && `# ${heading}`, row.error ? "> Extraction failed." : row.textContent]
+        .filter(Boolean)
+        .join("\n\n");
     });
     const content = blocks.join("\n\n");
     await writeFile(join(temporary.path, textContentFile), content ? content + "\n" : "");
   }
   await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
+  const previous = repair?.outputs;
   if (!previous) {
     await rename(temporary.path, directory);
   } else {
-    // Metadata marks a complete run. Publish it last so an interrupted repair is retried.
-    if (previous.delete("metadata.json")) await unlink(join(directory, "metadata.json"));
+    // Keep partial rows available for another attempt until replacement is ready.
+    // Complete rows must be invalidated before changing the files they describe.
+    if (previous.delete("metadata.json") && !repair.rows)
+      await unlink(join(directory, "metadata.json"));
     for (const name of await readdir(temporary.path)) {
       if (name === "metadata.json") continue;
       await rename(join(temporary.path, name), join(directory, name));
@@ -376,7 +476,7 @@ async function writeSource(
  *
  * Each folder includes `metadata.json` with the returned rows and `metrics.json`
  * with the source's AI usage. Completed folders are reused by default.
- * Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
+ * Use a fresh folder if inputs, model settings or the metadata format change.
  *
  * MP4 and MP3 playback can extend beyond the requested times to include complete
  * frames or audio packets. Only the primary video and audio tracks are kept.
@@ -397,6 +497,26 @@ async function writeSource(
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
  * headings for PDFs. Check quotations and figures against the original.
+ *
+ * Both operations retry timeouts, rate limits and temporary service errors
+ * twice by default. Each retry holds its concurrency slot and waits for
+ * Retry-After when available, otherwise using exponential backoff with jitter.
+ * Set `retry: 0` to disable retries or supply a synchronous or asynchronous
+ * `retryCheck(error)` to decide which request errors to retry. A retry can
+ * incur another charge if the provider processed a request before a timeout.
+ *
+ * If a request still fails, processing continues. Check `row.error` before
+ * using the text. Every clip overlapping a failed section carries its error
+ * and may still contain speech from successful sections. One final warning
+ * lists unresolved failures with paths relative to the working directory,
+ * even when `verbose` is false. Invalid configuration, authentication failures,
+ * local file errors and exceptions from `retryCheck` still reject the call.
+ *
+ * Rerun with the same inputs, settings and output folder to retry only failed
+ * requests. Successful PDF parts are restored from metadata. For recordings
+ * with both successful and failed sections, `partial-transcript.json` stores
+ * timed speech until recovery. Repairing a recording can shift clip boundaries.
+ * This reuse works even with the AI response cache disabled.
  *
  * @example
  * ```ts
@@ -442,9 +562,9 @@ async function writeSource(
  *
  * // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
  * const pages = await splitMedia("report.pdf", "parts", {
- *   extraction: { provider: "gemini", vertex: true, concurrency: 3 },
+ *   extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
  * });
- * console.log(pages[0]?.textContent);
+ * console.table(pages.filter((page) => page.error));
  * ```
  *
  * @param source - File, folder, glob or array of paths. Folders are searched
@@ -459,7 +579,8 @@ async function writeSource(
  * blank lines, then sentence endings. Use `{ paragraphs: 3 }` instead to group
  * whole paragraphs. Parts are trimmed. Blank files produce no parts.
  * @param options.skip - Defaults to `true`. Restore saved rows with their
- * original settings. Missing metadata, parts or generated Markdown cause
+ * original settings. With the corresponding AI option enabled, retry failed
+ * parts and sections. Missing metadata, parts or generated Markdown can cause
  * that source to be reprocessed, which can incur charges.
  * To repair AI-generated output, enable the original transcription or extraction
  * option. Invalid metadata throws. Set to `false` to reject existing source folders
@@ -476,6 +597,8 @@ async function writeSource(
  *   speaker labels. Ollama does not support speaker labels.
  * - `ollama` sets a custom server with `host` and optional `headers`.
  * - `concurrency` limits simultaneous requests across files and sections (default 1).
+ * - `retry` sets additional attempts per section (default 2). `retryCheck` overrides
+ *   the default check for temporary errors.
  * - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI
  *   cache in `.journalism-cache`. This does not disable folder reuse.
  * @param options.extraction - Off by default. Set to `true` to use environment
@@ -486,19 +609,26 @@ async function writeSource(
  * - Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
  *   `credentials` settings as transcription.
  * - `concurrency` limits simultaneous requests for images or PDF parts (default 1).
+ * - `retry` sets additional attempts per image or PDF part (default 2).
+ *   `retryCheck` overrides the default check for temporary errors.
  * - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI cache.
  * @param options.metrics - Pass `{}` to collect totals or reuse an object across calls.
  * Restored folders add the saved tokens, estimated cost and request duration
- * once per source. Missing `metrics.json` adds no usage. Failed requests can
- * still incur charges.
- * @param options.verbose - Log progress, request details and part counts without
+ * once per source. Missing `metrics.json` adds no usage. `totalRequests` counts
+ * dispatched provider calls including `totalRetries`, excluding cache hits.
+ * Any SDK-internal retries stay within the same provider call. `totalErrors`
+ * counts failed attempts, even when a retry succeeds. `totalFailures` counts
+ * unresolved requests once per part or section in this run. Failed requests
+ * can still incur charges that the provider does not report in the totals.
+ * @param options.verbose - Log progress, retry attempts, delays and part counts without
  * generated text or credentials. Defaults to `false`.
  * @returns Rows sorted by source path, then part number. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
  * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
  * count. `textContent` contains the trimmed segment for TXT and MD files, plain
  * speech for transcribed clips or extracted Markdown for images and PDF parts.
- * It is `null` when no text is available.
+ * It is `null` when no text is available. `error` contains a message for
+ * incomplete AI results and is `null` otherwise.
  * @category Media
  */
 export default async function splitMedia(
@@ -534,6 +664,10 @@ export default async function splitMedia(
           provider?: "gemini" | "ollama";
           model?: string;
           concurrency?: number;
+          /** Additional attempts per failed request. Defaults to 2. Set to 0 to disable. */
+          retry?: number;
+          /** Override which request errors to retry. */
+          retryCheck?: (error: unknown) => boolean | Promise<boolean>;
           diarization?: boolean;
           cache?: boolean;
           apiKey?: string;
@@ -549,6 +683,10 @@ export default async function splitMedia(
           provider?: "gemini" | "ollama";
           model?: string;
           concurrency?: number;
+          /** Additional attempts per failed request. Defaults to 2. Set to 0 to disable. */
+          retry?: number;
+          /** Override which request errors to retry. */
+          retryCheck?: (error: unknown) => boolean | Promise<boolean>;
           cache?: boolean;
           apiKey?: string;
           vertex?: boolean;
@@ -561,8 +699,12 @@ export default async function splitMedia(
       totalRequests?: number;
       /** Responses served by the Journalism AI cache. */
       totalCacheHits?: number;
-      /** Failed transcription or extraction requests. */
+      /** Additional provider requests dispatched after a failure, included in totalRequests. */
+      totalRetries?: number;
+      /** Failed attempts, including those that later recovered. */
       totalErrors?: number;
+      /** PDF parts, images or recording sections that failed after the final attempt. */
+      totalFailures?: number;
       /** Reported input tokens, including cached responses. */
       totalInputTokens?: number;
       /** Reported output tokens, including cached responses. */
@@ -571,7 +713,7 @@ export default async function splitMedia(
       totalCost?: number;
       /** Estimated cost in USD of successful fresh requests only. */
       totalUncachedCost?: number;
-      /** Sum of original request durations in milliseconds, including cached responses. Concurrent requests can overlap. */
+      /** Sum of request durations in milliseconds, including failed attempts and cached responses. Excludes retry delays. Concurrent requests can overlap. */
       totalDurationMs?: number;
     };
     verbose?: boolean;
@@ -588,7 +730,8 @@ export default async function splitMedia(
     console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
   const restored = new Map<string, Rows>();
   const restoredUsage = mediaMetrics.parse({});
-  const repairs = new Map<string, Set<string>>();
+  const repairs = new Map<string, Repair>();
+  const partials = new Map<string, z.output<typeof partialTranscript>>();
   const transcripts = new Map<string, Transcript>();
   const created = await mkdir(destination, { recursive: true });
   // Resolve the whole batch before sending audio or creating new parts.
@@ -602,16 +745,18 @@ export default async function splitMedia(
         );
       const saved = await restore(file, directory, config);
       if ("missing" in saved) {
-        repairs.set(file.source, saved.outputs);
+        if (saved.outputs.has(partialFile)) {
+          const data = await readFile(join(directory, partialFile), "utf8");
+          partials.set(file.source, partialTranscript.parse(JSON.parse(data)));
+        }
+        if (saved.usage) addSavedUsage(restoredUsage, saved.usage);
+        repairs.set(file.source, saved);
         if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${saved.missing}.`);
         continue;
       }
       const { rows, usage } = saved;
       if (config.metrics && usage) {
-        restoredUsage.totalInputTokens += usage.totalInputTokens;
-        restoredUsage.totalOutputTokens += usage.totalOutputTokens;
-        restoredUsage.totalCost += usage.totalCost;
-        restoredUsage.totalDurationMs += usage.totalDurationMs;
+        addSavedUsage(restoredUsage, usage);
       } else if (config.metrics && config.verbose) {
         console.log(`${file.name} — Missing metrics.json. Original usage is unavailable.`);
       }
@@ -636,7 +781,14 @@ export default async function splitMedia(
   if (config.transcription && recordings.length) {
     const pending = recordings.filter(({ source }) => !restored.has(source));
     if (pending.length) {
-      await transcribe(pending, config.transcription, transcripts, config.verbose, config.metrics);
+      await transcribe(
+        pending,
+        config.transcription,
+        transcripts,
+        config.verbose,
+        config.metrics,
+        partials,
+      );
     } else if (config.verbose) {
       console.log("Transcription skipped for all recordings. 0 requests, 0 cache hits.");
     }
@@ -699,10 +851,8 @@ export default async function splitMedia(
   }
   // A failed batch can be retried without counting saved usage a second time.
   if (config.metrics) {
-    config.metrics.totalInputTokens += restoredUsage.totalInputTokens;
-    config.metrics.totalOutputTokens += restoredUsage.totalOutputTokens;
-    config.metrics.totalCost += restoredUsage.totalCost;
-    config.metrics.totalDurationMs += restoredUsage.totalDurationMs;
+    addSavedUsage(config.metrics, restoredUsage);
   }
+  warnFailures(results);
   return results;
 }
