@@ -7,4 +7,3 @@
 ## Media
 
 - [splitMedia](functions/splitMedia.md)
-- [splitPdfPassages](functions/splitPdfPassages.md)

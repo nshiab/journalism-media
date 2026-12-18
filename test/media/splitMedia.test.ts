@@ -26,6 +26,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     path: resolve("folder/out/story.txt/story-001.txt"),
     type: "text",
     index: 1,
+    passageIndex: null,
     start: null,
     end: null,
     duration: null,
@@ -116,6 +117,8 @@ test("validates settings, sources and destinations even with skip enabled", asyn
     { video: { seconds: 60, tolerance: 15 } },
     { audio: { seconds: 0 } },
     { pdf: { pages: 0 } },
+    { pdf: { text: { words: 5, tolerance: 5 } } },
+    { pdf: { text: { paragraphs: 0 } } },
     { text: { words: 5, tolerance: 5 } },
     { text: { paragraphs: 0 } },
   ]) {

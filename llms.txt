@@ -6,4 +6,3 @@
 
 ## API
 - [splitMedia](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.2/docs/functions/splitMedia.md): splitMedia function
-- [splitPdfPassages](https://raw.githubusercontent.com/nshiab/journalism-media/v0.1.2/docs/functions/splitPdfPassages.md): splitPdfPassages function

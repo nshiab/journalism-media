@@ -91,31 +91,41 @@ Set `retry: 0` to disable automatic retries within a run.
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
 
-## Search PDF passages
+## Split PDF pages and text
 
-Use `splitPdfPassages` on extracted rows, including saved results. It skips
-other media and makes no AI requests. Each passage points to the original
-PDF, part file and page range. For precise citations, keep the default of
-one page per part.
+`pdf.pages` sets the number of pages per PDF file. With extraction enabled,
+`pdf.text` splits each file's Markdown into passages locally. The defaults
+are one page per file and a target of 500 words per passage.
 
 ```ts
-import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
+import { splitMedia } from "@nshiab/journalism-media";
 
 // Configure your extraction provider and model before running.
-const parts = await splitMedia("report.pdf", "parts", { extraction: true });
-const passages = splitPdfPassages(parts);
+const passages = await splitMedia("report.pdf", "parts", {
+  extraction: true,
+  pdf: { pages: 1, text: { words: 500 } },
+});
 console.table(passages.filter((passage) => passage.textContent));
 ```
 
-Passages target 500 words without overlap and keep Markdown pipe tables
-intact. `index` identifies the PDF part and `passageIndex` starts at 1 within
-each part. Blank and failed parts each produce a row with null `textContent`.
+As with plain text, cuts favor paragraph breaks within 20% of the word
+target, then sentence endings. Set `pdf.text.tolerance` in words to adjust
+this range, or set `pdf.text` to `{ paragraphs: 2 }` to group whole paragraphs.
+Passages never overlap. Markdown pipe tables stay together even if long.
+
+Each PDF part gets one extraction, regardless of passage count. With
+`pdf.pages` set to 2, passages can cross a page boundary and share the full page
+range. Keep one page per part for precise citations.
+
+Each passage has a row in the result and in `metadata.json`. The file's
+`path` and `index` stay the same and `passageIndex` starts at 1 in each
+file. Joining a part's `textContent` values with `""` restores its Markdown.
+Blank and failed parts each produce a row with null `textContent`.
 Check `error` for failures.
 
 ## Documentation
 
 - [splitMedia options and examples](https://nshiab.github.io/journalism-media/functions/splitMedia.html)
-- [splitPdfPassages examples](https://nshiab.github.io/journalism-media/functions/splitPdfPassages.html)
 - [llms.txt — Documentation index for AI agents](https://nshiab.github.io/journalism-media/llms.txt)
 - [llm.md — Complete Markdown reference](https://nshiab.github.io/journalism-media/llm.md),
   for AI assistants or offline reading

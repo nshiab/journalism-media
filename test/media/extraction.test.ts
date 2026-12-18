@@ -264,7 +264,7 @@ test("preserves successful and blank pages and retries only failed pages without
   expect(await readFile(rows[0].path, "utf8")).toBe("locally annotated copy");
   expect(repaired).toEqual([
     rows[0],
-    { ...rows[1], textContent: "Recovered", error: null },
+    { ...rows[1], textContent: "Recovered", words: 1, error: null },
     rows[2],
   ]);
   expect(repair).toMatchObject({

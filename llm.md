@@ -95,31 +95,41 @@ Set `retry: 0` to disable automatic retries within a run.
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
 
-## Search PDF passages
+## Split PDF pages and text
 
-Use `splitPdfPassages` on extracted rows, including saved results. It skips
-other media and makes no AI requests. Each passage points to the original
-PDF, part file and page range. For precise citations, keep the default of
-one page per part.
+`pdf.pages` sets the number of pages per PDF file. With extraction enabled,
+`pdf.text` splits each file's Markdown into passages locally. The defaults
+are one page per file and a target of 500 words per passage.
 
 ```ts
-import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
+import { splitMedia } from "@nshiab/journalism-media";
 
 // Configure your extraction provider and model before running.
-const parts = await splitMedia("report.pdf", "parts", { extraction: true });
-const passages = splitPdfPassages(parts);
+const passages = await splitMedia("report.pdf", "parts", {
+  extraction: true,
+  pdf: { pages: 1, text: { words: 500 } },
+});
 console.table(passages.filter((passage) => passage.textContent));
 ```
 
-Passages target 500 words without overlap and keep Markdown pipe tables
-intact. `index` identifies the PDF part and `passageIndex` starts at 1 within
-each part. Blank and failed parts each produce a row with null `textContent`.
+As with plain text, cuts favor paragraph breaks within 20% of the word
+target, then sentence endings. Set `pdf.text.tolerance` in words to adjust
+this range, or set `pdf.text` to `{ paragraphs: 2 }` to group whole paragraphs.
+Passages never overlap. Markdown pipe tables stay together even if long.
+
+Each PDF part gets one extraction, regardless of passage count. With
+`pdf.pages` set to 2, passages can cross a page boundary and share the full page
+range. Keep one page per part for precise citations.
+
+Each passage has a row in the result and in `metadata.json`. The file's
+`path` and `index` stay the same and `passageIndex` starts at 1 in each
+file. Joining a part's `textContent` values with `""` restores its Markdown.
+Blank and failed parts each produce a row with null `textContent`.
 Check `error` for failures.
 
 ## Documentation
 
 - [splitMedia options and examples](https://nshiab.github.io/journalism-media/functions/splitMedia.html)
-- [splitPdfPassages examples](https://nshiab.github.io/journalism-media/functions/splitPdfPassages.html)
 - [llms.txt — Documentation index for AI agents](https://nshiab.github.io/journalism-media/llms.txt)
 - [llm.md — Complete Markdown reference](https://nshiab.github.io/journalism-media/llm.md),
   for AI assistants or offline reading
@@ -135,9 +145,10 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:681](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L681)
+Defined in: [splitMedia.ts:744](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L744)
 
-Splits local video, audio, PDFs and text, copies images and returns one row per part.
+Splits local video, audio, PDFs and text, copies images and returns one row
+per part or extracted PDF passage.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 `parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
 
@@ -193,6 +204,13 @@ A review flag alone never triggers a retry.
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
 headings for PDFs. Check quotations and figures against the original.
+
+Each PDF part's Markdown is split locally into passages without overlap or
+extra model requests. Passages keep the part's path, index and page range.
+A passage can span pages in a multi-page part. Keep one page per part for
+exact page references. Markdown pipe tables stay together even when long.
+Joining a part's passages with an empty string restores its Markdown.
+A blank, failed or unextracted part yields one row with null text and word count.
 
 Both operations retry timeouts, rate limits and temporary service errors
 twice by default. Each retry holds its concurrency slot and waits for
@@ -335,15 +353,24 @@ Estimated cost in USD of successful fresh requests only.
 
 ###### pdf?
 
-\{ `pages?`: `number`; \}
+\{ `pages?`: `number`; `text?`: \{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}; \}
 
 Set `pages` to the number of pages per part (default 1).
+When extraction is enabled, `pdf.text` uses the same options and defaults as
+`options.text` independently for each part. For example, set
+`pdf.text` to `{ paragraphs: 2 }` for two paragraphs per passage.
 
 ###### pdf.pages?
 
 `number`
 
 Pages per part. Defaults to 1.
+
+###### pdf.text?
+
+\{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}
+
+Split extracted Markdown within each part. Defaults to a 500-word target.
 
 ###### skip?
 
@@ -410,11 +437,13 @@ Target clip length. Defaults to 60 seconds.
 
 `Promise`\<`object`[]\>
 
-Rows sorted by source path, then part number. Each has absolute
+Rows sorted by source path, part number and passage. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
 and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count. `textContent` contains the trimmed segment for TXT and MD files, plain
-speech for transcribed clips or extracted Markdown for images and PDF parts.
+count for text parts and extracted PDF passages. `passageIndex` starts at
+1 for each PDF part and is null for other media. `textContent` contains the
+trimmed segment for TXT and MD files, plain speech for transcribed clips
+or extracted Markdown for images and PDF passages.
 It is `null` when no text is available. `error` contains a message for
 incomplete AI results and is `null` otherwise. `needsReview` is a boolean
 indicating an unresolved transcription join. A value of `false` does
@@ -462,58 +491,8 @@ import { splitMedia } from "@nshiab/journalism-media";
 
 // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
 const pages = await splitMedia("report.pdf", "parts", {
+  pdf: { pages: 1, text: { words: 500 } },
   extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
 });
 console.table(pages.filter((page) => page.error));
-```
-
-***
-
-### splitPdfPassages()
-
-> **splitPdfPassages**(`rows`): `object`[]
-
-Defined in: [splitPdfPassages.ts:36](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitPdfPassages.ts#L36)
-
-Splits extracted PDF Markdown into passages for search or embeddings.
-This works locally on rows in memory, including saved extractions. It makes
-no AI requests and leaves the PDFs, metadata and metrics unchanged.
-
-Each part starts a new passage sequence. Cuts target 500 words, preferring
-a blank line within 100 words, then a sentence ending, then the word target.
-The last 600 words or fewer stay together. Markdown pipe tables with a
-header and separator row stay intact, even when longer than 600 words.
-
-All passages retain the part's full page range. Use the default one page
-per part in `splitMedia` when you need exact page references.
-
-#### Parameters
-
-##### rows
-
-readonly `object`[]
-
-Rows from `splitMedia` or saved `metadata.json`, in reading order.
-Non-PDF rows are ignored.
-
-#### Returns
-
-`object`[]
-
-Each PDF passage retains the original `source`, part `path`, `index`,
-`pageStart` and `pageEnd`. The one-based `passageIndex` restarts for each part.
-Joining the passages' `textContent` with an empty string restores the part's
-Markdown. `words` counts non-whitespace runs. A part without text yields one
-row with null `textContent` and `words`. Check `error` to distinguish failures
-from blank pages or parts processed without extraction.
-
-#### Example
-
-```ts
-import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
-
-// Configure your extraction provider and model before running.
-const parts = await splitMedia("report.pdf", "parts", { extraction: true });
-const passages = splitPdfPassages(parts);
-console.table(passages.filter((passage) => passage.textContent));
 ```
