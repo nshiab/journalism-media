@@ -94,13 +94,11 @@ function alignment(left: Token[], right: Token[], start: number, end: number) {
     let from = first;
     for (let until = first; until <= last; until++) {
       if (until < last && sameWord(left[until], right[until - offset])) continue;
-      // A shifted match can leave unmatched speech on both sides. Only
-      // treat the extra context as clipped if it reaches the request edge.
-      const prefix = from === first && (!first || left[first - 1].end <= start + maxDrift);
-      const suffix =
-        until === last && (!right[last - offset] || right[last - offset].start >= end - maxDrift);
+      // A cut takes the prefix from the left and the suffix from the right.
+      // Never keep unmatched speech on both sides of a disputed match.
+      const complete = from === first && until === last;
       if (
-        (prefix || suffix || (from === first && until === last)) &&
+        (from === 0 || until - offset === right.length || complete) &&
         until - from > longest &&
         left[from].start <= right[until - offset - 1].end &&
         right[from - offset].start <= left[until - 1].end
@@ -219,7 +217,14 @@ export default function joinWindow(
     if (
       size <= left.length &&
       size <= right.length &&
-      left.slice(-size).every((word, i) => sameWord(word, right[i]))
+      left
+        .slice(-size)
+        .every(
+          (word, i) =>
+            sameWord(word, right[i]) &&
+            Math.abs(word.start - right[i].start) <= maxDrift &&
+            Math.abs(word.end - right[i].end) <= maxDrift,
+        )
     ) {
       joined = earlier.length < later.length ? earlier : later;
     }

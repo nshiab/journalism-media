@@ -164,12 +164,21 @@ test.each([
     0.75,
   ],
 ])("flags the disagreement instead of joining an interior phrase in %s", (a, b, shift) => {
-  const left = timed(1, a, 598, 0.25);
-  expect(joinWindow(left, timed(2, b, 598 + shift, 0.25), 585, 615)).toEqual({
-    start: 585,
-    end: 615,
-  });
-  expect([a, b]).toContain(left.map((unit) => unit.text).join(" "));
+  for (const start of [585, 585.25, 598, 612]) {
+    const left = timed(1, a, start, 0.25);
+    expect(joinWindow(left, timed(2, b, start + shift, 0.25), 585, 615)).toEqual({
+      start: 585,
+      end: 615,
+    });
+    expect([a, b]).toContain(left.map((unit) => unit.text).join(" "));
+  }
+});
+
+test("preserves speech outside the window when the same word occurs later", () => {
+  const left = [word(1, "Yes.", 584.5), word(1, "No.", 610)];
+  const right = [word(2, "Yes.", 600), word(2, "No.", 610)];
+  expect(joinWindow(left, right, 585, 615)).toEqual({ start: 585, end: 615 });
+  expect(left.map((unit) => unit.text)).toEqual(["Yes.", "Yes.", "No."]);
 });
 
 test.each([584.75, 614.25])("keeps a sentence once across the shared edge near %s", (start) => {
