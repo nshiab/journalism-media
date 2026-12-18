@@ -1,4 +1,4 @@
-**Journalism Media v0.1.1**
+**Journalism Media v0.1.2**
 
 ***
 
@@ -60,7 +60,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:500](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L500)
+Defined in: [splitMedia.ts:500](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L500)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into

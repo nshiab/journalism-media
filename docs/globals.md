@@ -1,8 +1,8 @@
-[**Journalism Media v0.1.1**](index.md)
+[**Journalism Media v0.1.2**](index.md)
 
 ***
 
-# Journalism Media v0.1.1
+# Journalism Media v0.1.2
 
 ## Media
 
