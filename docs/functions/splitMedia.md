@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:678](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L678)
+Defined in: [splitMedia.ts:681](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L681)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -56,9 +56,10 @@ figures against the recording.
 
 If the requests disagree and the library cannot find a reliable cut,
 each clip overlapping the shared interval gets `needsReview: true`.
-A warning lists the clip times, metadata paths and row indices even
-with `verbose: false`. After checking a clip against the recording, set
-its `needsReview` to `false` in the listed `metadata.json`. Subsequent
+Even with `verbose: false`, a warning lists the playable clip path,
+the source recording and time range, and the `metadata.json` path
+and row index. Play the clip and check the row's `textContent`.
+If satisfied, set `needsReview` to `false` in that row. Subsequent
 runs that reuse the folder warn only for clips still marked for review.
 A review flag alone never triggers a retry.
 

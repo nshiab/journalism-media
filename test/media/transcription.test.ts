@@ -593,8 +593,9 @@ test("conflicting readings warn until the affected clips are reviewed in metadat
   expect(warn).toHaveBeenCalledOnce();
   const message = String(warn.mock.calls[0][0]).replaceAll("\\", "/");
   expect(message).toContain("merged/long.wav/metadata.json");
-  expect(message).toContain("long.wav");
-  expect(message).toContain("00:09:00");
+  expect(message).toContain("Play merged/long.wav/long-010.wav");
+  expect(message).toContain("Play merged/long.wav/long-011.wav");
+  expect(message).toContain("Source long.wav (00:09:00");
   expect(message).toContain("index 10");
   expect(message).toContain("index 11");
   expect(message).toContain("needsReview");
@@ -614,6 +615,8 @@ test("conflicting readings warn until the affected clips are reviewed in metadat
     expect(await run()).toEqual(rows);
     if (row.index === 10) {
       expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).not.toContain("long-010.wav");
+      expect(warn.mock.calls[0][0]).toContain("long-011.wav");
       expect(warn.mock.calls[0][0]).not.toContain("index 10");
       expect(warn.mock.calls[0][0]).toContain("index 11");
     } else expect(warn).not.toHaveBeenCalled();

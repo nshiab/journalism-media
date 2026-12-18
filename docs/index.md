@@ -50,10 +50,11 @@ Check important quotes and figures against the recording. The final clips
 remain consecutive.
 
 If the library cannot reliably join conflicting transcriptions, it marks
-each affected clip with `needsReview: true`. The terminal warning lists
-the recording, clip times, `metadata.json` path and row `index`, even with
-`verbose: false`. After checking the recording, change `"needsReview": true`
-to `"needsReview": false` for each approved row in that file. The next run
+each affected clip with `needsReview: true`. Even with `verbose: false`,
+the warning lists the audio or video clip to play, the source recording
+and time range, and the `metadata.json` file and row `index` to edit.
+Compare the clip with that row's `textContent`. If satisfied, change
+`"needsReview": true` to `"needsReview": false` in that row. The next run
 reuses the saved rows and warns only about clips still marked for review.
 The flag alone never triggers another transcription request.
 

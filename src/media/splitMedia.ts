@@ -114,9 +114,11 @@ function warnResults(rows: Rows) {
     if (!row.error && !row.needsReview) continue;
     const source = relative(process.cwd(), row.source);
     if (row.needsReview && row.start !== null && row.end !== null) {
-      const file = relative(process.cwd(), join(dirname(row.path), "metadata.json"));
+      const clip = relative(process.cwd(), row.path);
+      const metadataPath = join(dirname(clip), "metadata.json");
+      const range = `${timestamp(row.start)}–${timestamp(Math.ceil(row.end))}`;
       reviews.push(
-        `${source} — ${timestamp(row.start)}–${timestamp(Math.ceil(row.end))} — ${file} (index ${row.index})`,
+        `Play ${clip}\n  Source ${source} (${range})\n  Edit ${metadataPath} (index ${row.index})`,
       );
     }
     if (!row.error) continue;
@@ -134,7 +136,7 @@ function warnResults(rows: Rows) {
   }
   if (reviews.length) {
     console.warn(
-      `splitMedia found conflicting transcriptions. ${reviews.length} ${reviews.length === 1 ? "clip needs" : "clips need"} review.\n- ${reviews.join("\n- ")}\nCheck each clip against the recording. If satisfied, set "needsReview" to false for the listed index in metadata.json to clear its warning on future runs.`,
+      `splitMedia found conflicting transcriptions. ${reviews.length} ${reviews.length === 1 ? "clip needs" : "clips need"} review.\n- ${reviews.join("\n- ")}\nCompare each clip with the listed row's textContent. If satisfied, change "needsReview" from true to false in that row to clear the warning.`,
     );
   }
 }
@@ -530,9 +532,10 @@ async function writeSource(
  *
  * If the requests disagree and the library cannot find a reliable cut,
  * each clip overlapping the shared interval gets `needsReview: true`.
- * A warning lists the clip times, metadata paths and row indices even
- * with `verbose: false`. After checking a clip against the recording, set
- * its `needsReview` to `false` in the listed `metadata.json`. Subsequent
+ * Even with `verbose: false`, a warning lists the playable clip path,
+ * the source recording and time range, and the `metadata.json` path
+ * and row index. Play the clip and check the row's `textContent`.
+ * If satisfied, set `needsReview` to `false` in that row. Subsequent
  * runs that reuse the folder warn only for clips still marked for review.
  * A review flag alone never triggers a retry.
  *

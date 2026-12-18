@@ -50,10 +50,11 @@ Check important quotes and figures against the recording. The final clips
 remain consecutive.
 
 If the library cannot reliably join conflicting transcriptions, it marks
-each affected clip with `needsReview: true`. The terminal warning lists
-the recording, clip times, `metadata.json` path and row `index`, even with
-`verbose: false`. After checking the recording, change `"needsReview": true`
-to `"needsReview": false` for each approved row in that file. The next run
+each affected clip with `needsReview: true`. Even with `verbose: false`,
+the warning lists the audio or video clip to play, the source recording
+and time range, and the `metadata.json` file and row `index` to edit.
+Compare the clip with that row's `textContent`. If satisfied, change
+`"needsReview": true` to `"needsReview": false` in that row. The next run
 reuses the saved rows and warns only about clips still marked for review.
 The flag alone never triggers another transcription request.
 
@@ -112,7 +113,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:678](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L678)
+Defined in: [splitMedia.ts:681](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L681)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -160,9 +161,10 @@ figures against the recording.
 
 If the requests disagree and the library cannot find a reliable cut,
 each clip overlapping the shared interval gets `needsReview: true`.
-A warning lists the clip times, metadata paths and row indices even
-with `verbose: false`. After checking a clip against the recording, set
-its `needsReview` to `false` in the listed `metadata.json`. Subsequent
+Even with `verbose: false`, a warning lists the playable clip path,
+the source recording and time range, and the `metadata.json` path
+and row index. Play the clip and check the row's `textContent`.
+If satisfied, set `needsReview` to `false` in that row. Subsequent
 runs that reuse the folder warn only for clips still marked for review.
 A review flag alone never triggers a retry.
 
