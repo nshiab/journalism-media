@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import clipWindows from "../../../src/media/helpers/clipWindows.ts";
 
-const timing = { seconds: 30 };
+const timing = { seconds: 30, tolerance: 5 };
 
 test("clip boundaries prefer sentence endings and keep clips consecutive across silence", () => {
   const clips = [
@@ -122,4 +122,19 @@ test("keeps words whose estimated times extend past the recording edges", () => 
     ]),
   ];
   expect(clips.map((clip) => clip.transcript)).toEqual(["First", "last."]);
+});
+
+test("uses sentence endings within 15 seconds of the minute target unless overridden", () => {
+  const speech = [
+    { text: "Earlier.", start: 43, end: 44 },
+    { text: "closer", start: 59, end: 60 },
+    { text: "Finish.", start: 71, end: 72 },
+    { text: "Later.", start: 75, end: 76 },
+  ];
+  const firstEnd = (tolerance?: number) =>
+    [...clipWindows(0, 180, { seconds: 60, tolerance }, speech)][0].end;
+  expect(firstEnd()).toBe(72);
+  expect(firstEnd(5)).toBe(60);
+  expect(firstEnd(0)).toBe(60);
+  expect([...clipWindows(0, 180, { seconds: 60 }, [speech[0], speech[3]])][0].end).toBe(60);
 });

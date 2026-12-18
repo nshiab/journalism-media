@@ -16,8 +16,8 @@ afterEach(() => {
 test("Gemini receives only the MP4 audio and its words guide video cuts", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [
-    { word: "News", startOffset: "28s", endOffset: "30s" },
-    { word: "today.", startOffset: "30s", endOffset: "32s" },
+    { word: "News", startOffset: "58s", endOffset: "60s" },
+    { word: "today.", startOffset: "60s", endOffset: "72s" },
   ];
   const parts = [{ audioTranscription: { text: "News today.", words } }];
   const fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -48,8 +48,8 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
     },
   });
   expect(fetch).toHaveBeenCalledOnce();
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "News today." });
-  expect(rows[1]).toMatchObject({ start: 32, textContent: null });
+  expect(rows[0]).toMatchObject({ start: 0, end: 72, textContent: "News today." });
+  expect(rows[1]).toMatchObject({ start: 72, textContent: null });
   expect(rows.flatMap((row) => row.textContent ?? [])).toEqual(["News today."]);
   expect(rows.at(-1)?.textContent).toBeNull();
   expect(log).not.toHaveBeenCalled();
@@ -98,7 +98,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     const segments =
       lengths.length === 1
         ? [
-            { text: "Opening.", start: 29, end: 32 },
+            { text: "Opening.", start: 74, end: 75 },
             { text: "Shared.", start: 599.9, end: 600.3 },
           ]
         : [
@@ -144,7 +144,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     totalCost: 0,
     totalUncachedCost: 0,
   });
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "Opening." });
+  expect(rows[0]).toMatchObject({ start: 0, end: 75, textContent: "Opening." });
   const shared = rows.filter((row) => row.textContent?.includes("Shared."));
   expect(shared).toHaveLength(1);
   for (const row of shared) {
@@ -230,7 +230,7 @@ test.each(["tone.mp3", "blue.mp4"])(
 
 test("checks for existing clips before sending audio and never transcribes twice for preflight", async () => {
   await mkdir("existing");
-  const word = { word: "Report.", startOffset: "25s", endOffset: "27s" };
+  const word = { word: "Report.", startOffset: "44s", endOffset: "45s" };
   const parts = [{ audioTranscription: { text: "Report.", words: [word] } }];
   const fetch = vi.fn(async () =>
     Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
@@ -241,8 +241,8 @@ test("checks for existing clips before sending audio and never transcribes twice
   };
   const source = "test/data/media/tone.mp3";
   const rows = await splitMedia(source, "existing", options);
-  expect(rows[0]).toMatchObject({ end: 27, textContent: "Report." });
-  expect(rows[1]).toMatchObject({ start: 27, textContent: null });
+  expect(rows[0]).toMatchObject({ end: 45, textContent: "Report." });
+  expect(rows[1]).toMatchObject({ start: 45, textContent: null });
   await expect(splitMedia(source, "existing", { ...options, skip: false })).rejects.toThrow(
     /already exists/,
   );
@@ -258,7 +258,7 @@ test("rejects conflicting provider settings before sending audio", async () => {
   ).rejects.toThrow(/only one provider/);
 });
 
-test("distinguishes one transcription request from four video clips and a text file", async () => {
+test("distinguishes one transcription request from two video clips and a text file", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [{ word: "Private.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "Private.", words } }];
@@ -305,12 +305,12 @@ test("distinguishes one transcription request from four video clips and a text f
     ],
     ["Transcription complete. 1 Gemini request, 0 cache hits."],
     ["[File 1 of 2] interview.mp4 — Splitting"],
-    ["[File 1 of 2] interview.mp4 — 4 clips created, 0 skipped"],
+    ["[File 1 of 2] interview.mp4 — 2 clips created, 0 skipped"],
     ["[File 2 of 2] notes.txt — Splitting"],
     ["[File 2 of 2] notes.txt — 1 output file created, 0 skipped"],
   ]);
   expect(log).toHaveBeenLastCalledWith(
-    expect.stringContaining("5 output files created, 0 skipped."),
+    expect.stringContaining("3 output files created, 0 skipped."),
   );
   const { totalCost, totalDurationMs } = metrics;
   expect(totalCost).toBeGreaterThan(0);

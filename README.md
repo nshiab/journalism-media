@@ -32,9 +32,10 @@ console.table(parts);
 Each row includes `textContent` with the text of the part, its transcription
 or extracted Markdown. It is `null` when no text is available.
 
-Audio and video clips run consecutively with a 30-second target. With
-transcription, a sentence ending at 32 seconds can move the cut there.
-The next clip starts at 32 seconds. PDF parts use consecutive page ranges,
+Audio and video clips target one minute. With transcription, the first cut
+can move between 45 and 75 seconds to keep a sentence together. If it falls
+at 72 seconds, the next clip starts there. Set `audio.tolerance` or
+`video.tolerance` to `0` for fixed cuts. PDF parts use consecutive page ranges,
 and TXT and Markdown parts target 500 words without repeating passages.
 
 Each source gets its own folder. Completed folders are reused by default.

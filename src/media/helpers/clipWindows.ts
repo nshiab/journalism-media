@@ -32,7 +32,7 @@ export default function* clipWindows(
   padding = 0,
 ) {
   const { seconds } = timing;
-  const tolerance = speech?.length ? Math.min(timing.tolerance ?? 5, seconds / 2) : 0;
+  const tolerance = speech?.length ? Math.min(timing.tolerance ?? 15, seconds / 2) : 0;
   let index = 0;
   let start = first;
   for (let clip = 0; start < last; clip++) {

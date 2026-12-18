@@ -168,11 +168,9 @@ test("splits MP4 and MP3 into consecutive clips and preserves primary audio and 
   const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "clips");
   for (const type of ["video", "audio"]) {
     const clips = rows.filter((row) => row.type === type);
-    expect(clips.map((row) => row.start)).toEqual(
-      type === "video" ? [0, 30, 60, 90, 120] : [0, 30, 60, 90],
-    );
+    expect(clips.map((row) => row.start)).toEqual(type === "video" ? [0, 60, 120] : [0, 60]);
     for (const [index, clip] of clips.slice(0, -1).entries()) {
-      expect(clip.duration).toBe(30);
+      expect(clip.duration).toBe(60);
       expect(clip.end).toBe(clips[index + 1].start);
     }
   }
@@ -211,13 +209,13 @@ function wav(seconds: number) {
   return data;
 }
 
-test("splits 90 seconds of WAV into three consecutive 30-second clips by default", async () => {
-  await writeFile("default.wav", wav(90));
+test("splits WAV into consecutive one-minute clips by default", async () => {
+  await writeFile("default.wav", wav(150));
   const rows = await splitMedia("default.wav", "default-wav");
   expect(rows.map((row) => [row.start, row.end])).toEqual([
-    [0, 30],
-    [30, 60],
-    [60, 90],
+    [0, 60],
+    [60, 120],
+    [120, 150],
   ]);
 });
 
@@ -391,7 +389,7 @@ test("fractional cuts do not write an extra empty WAV file", async () => {
 test("quiet mixed batches warn once per unresolved request, even when reading partial results", async () => {
   await mkdir("incoming/recordings", { recursive: true });
   const audio = join("incoming", "recordings", "meeting.wav");
-  await writeFile(audio, wav(65));
+  await writeFile(audio, wav(125));
   const pdf = await PDFDocument.create();
   pdf.addPage();
   pdf.addPage();

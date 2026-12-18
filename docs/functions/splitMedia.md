@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:636](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L636)
+Defined in: [splitMedia.ts:640](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L640)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -25,11 +25,15 @@ For transcription or extraction, install `@nshiab/journalism-ai`.
 To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
 `transcription.model`. Only the audio track is sent for MP4 files.
 
-Clips target 30 seconds by default. Each clip starts at the previous
-clip's end. With transcription, the library looks within five seconds
-of the target by default for a sentence ending, then a pause of
-at least 0.4 seconds, then a word or segment ending. If none is available,
-it cuts at the target. A short remainder within that window joins the last clip.
+Audio and video clips target 60 seconds. Each clip starts at the previous
+clip's end. With transcription, cuts can move up to 15 seconds earlier or
+later by default. For example, a sentence ending at 72 seconds can move
+the first cut there. Set `audio.tolerance` or `video.tolerance` to 0 for
+fixed cuts. Without transcription, cuts already follow the target.
+
+Within that window, prefer a sentence ending, then a pause of at least
+0.4 seconds, then a word or segment ending. If none is available, cut at
+the target. A short remainder within that window joins the last clip.
 A word belongs to the clip containing its midpoint. A midpoint exactly on
 a cut goes to the next clip. For Ollama segments, word spacing is estimated.
 Each transcribed recording gets one `textContent.md` with timestamps
@@ -91,13 +95,13 @@ Audio clip settings in seconds.
 
 `number`
 
-Target clip length. Defaults to 30 seconds.
+Target clip length. Defaults to 60 seconds.
 
 #### audio.tolerance?
 
 `number`
 
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing.
+Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing.
 
 #### extraction?
 
@@ -259,13 +263,13 @@ Video clip settings in seconds.
 
 `number`
 
-Target clip length. Defaults to 30 seconds.
+Target clip length. Defaults to 60 seconds.
 
 #### video.tolerance?
 
 `number`
 
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing.
+Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing.
 
 ## Returns
 
@@ -285,7 +289,7 @@ incomplete AI results and is `null` otherwise.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const parts = await splitMedia("data/raw", "data/parts", {
-  video: { seconds: 60 },
+  video: { seconds: 90 },
   pdf: { pages: 2 },
   text: { paragraphs: 3 },
   verbose: true,
