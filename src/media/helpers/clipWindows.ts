@@ -1,4 +1,4 @@
-import { segmentOffset } from "./segmentText.ts";
+import { endsSentence, segmentOffset } from "./segmentText.ts";
 import type { TimedText } from "./transcribe.ts";
 
 // Prefer a sentence end, then a pause, then a timed word or segment end.
@@ -9,11 +9,7 @@ function chooseEnd(units: TimedText[], index: number, target: number, tolerance:
     const { text, end } = units[i];
     if (Math.abs(end - target) > tolerance) continue;
     const pause = !units[i + 1] || units[i + 1].start - end >= 0.4;
-    const score = /[\p{Sentence_Terminal}…][\p{Pe}\p{Pf}"']*$/u.test(text.trimEnd())
-      ? 0
-      : pause
-        ? 1
-        : 2;
+    const score = endsSentence(text) ? 0 : pause ? 1 : 2;
     if (score < rank || (score === rank && Math.abs(end - target) < Math.abs(best - target))) {
       rank = score;
       best = end;

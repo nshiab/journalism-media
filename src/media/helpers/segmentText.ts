@@ -2,6 +2,10 @@ import type { TimedText } from "./transcribe.ts";
 
 const tokenizer = new Intl.Segmenter(undefined, { granularity: "word" });
 
+export function endsSentence(text: string) {
+  return /[\p{Sentence_Terminal}…][\p{Pe}\p{Pf}"']*$/u.test(text.trimEnd());
+}
+
 export function words(text: string) {
   return Array.from(tokenizer.segment(text)).filter((word) => word.isWordLike);
 }

@@ -569,7 +569,8 @@ test("recovered Gemini words stay in order in the clips and saved transcript", a
   expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
   const txt = await readFile("merged/long.wav/textContent.md", "utf8");
   expect(spokenText(txt)).toBe(expected);
-  expect(txt).toContain("**[00:10:00] Section 1 Speaker 1**\n\napproved");
+  expect(txt).toContain("**[00:10:00] Speaker 1**\n\napproved");
+  expect(txt).toContain("**[00:10:05] Section 1 Speaker 1**\n\nthis");
 });
 
 test("clips and Markdown use one complete reading of a disputed duration", async () => {
@@ -579,11 +580,13 @@ test("clips and Markdown use one complete reading of a disputed duration", async
   const sections = [
     [
       { text: vote, start: 594, end: 598 },
-      { text: "Three years.", start: 599.6, end: 600.4 },
+      { text: "Three hundred days.", start: 599.6, end: 600.4 },
+      { text: "The bridge cost $1.5 million.", start: 602, end: 604 },
     ],
     [
       { text: vote, start: 10, end: 14 },
-      { text: "Four months.", start: 14.6, end: 15.4 },
+      { text: "Four hundred months.", start: 14.6, end: 15.4 },
+      { text: "The bridge cost $15 billion.", start: 17, end: 19 },
     ],
   ];
   vi.stubGlobal("fetch", async () => {
@@ -595,7 +598,7 @@ test("clips and Markdown use one complete reading of a disputed duration", async
     transcription: { provider: "ollama", model: "test", cache: false },
   });
   const transcript = rows.flatMap((row) => row.textContent ?? []).join(" ");
-  expect([`${vote} Three years.`, `${vote} Four months.`]).toContain(transcript);
+  expect(transcript).toBe(`${vote} Three hundred days. The bridge cost $15 billion.`);
   const txt = await readFile("vote/long.wav/textContent.md", "utf8");
   expect(spokenText(txt)).toBe(transcript);
 });
@@ -619,15 +622,10 @@ test("keeps both sides of a shared phrase across long Ollama segments", async ()
     transcription: { provider: "ollama", model: "test", cache: false },
   });
   const txt = await readFile("output/long.wav/textContent.md", "utf8");
-  expect(txt).toContain("Today we heard details. One two three four");
-  expect(txt).toContain("then more news.");
+  const expected = "Today we heard details. ONE, two three four—then more news.";
+  expect(spokenText(txt)).toBe(expected);
   expect(txt.match(/one/gi)).toHaveLength(1);
-  expect(
-    rows
-      .map((row) => row.textContent)
-      .filter(Boolean)
-      .join(" "),
-  ).toBe("Today we heard details. One two three four then more news.");
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
 });
 
 test("marks incomplete Ollama transcriptions and recovers even with a cached short response", async () => {

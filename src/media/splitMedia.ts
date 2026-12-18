@@ -499,11 +499,14 @@ async function writeSource(
  *
  * For audio longer than 15 minutes, the library sends roughly ten-minute
  * sections to the transcription provider. Each internal boundary gets 15
- * seconds of padding on each side. The library uses timestamps and text to
- * match words across the 30 shared seconds before creating consecutive clips.
- * It keeps unmatched words and uses one request's version of each conflicting
- * phrase. With diarization enabled, speaker labels restart in each section.
- * Check quotes and speaker identities against the recording.
+ * seconds of padding on each side. The library compares sentences across
+ * the 30 shared seconds. It can extend a fragment when the overlapping
+ * text agrees. When readings conflict, it keeps one request's version of
+ * the sentence, favoring the request with context beyond a shared edge.
+ * Inside the overlap it prefers more words, then a sentence ending, then
+ * the reading farther from its request's edge. These rules can discard
+ * words from the other reading. With diarization enabled, speaker labels
+ * restart in each section. Check quotes and figures against the recording.
  *
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
