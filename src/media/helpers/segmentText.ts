@@ -12,7 +12,10 @@ export function segmentText(unit: TimedText, start: number, end: number) {
   const text = unit.text.trim();
   if (unit.start === unit.end || (start <= unit.start && end >= unit.end)) return text;
   const tokens = words(text);
-  if (!tokens.length) return text;
+  if (!tokens.length) {
+    const midpoint = (unit.start + unit.end) / 2;
+    return midpoint >= start && midpoint < end ? text : "";
+  }
 
   function offset(time: number) {
     const fraction = (time - unit.start) / (unit.end - unit.start);

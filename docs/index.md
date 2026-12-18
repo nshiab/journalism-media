@@ -36,8 +36,13 @@ console.table(parts);
 Each row includes `textContent` with the text of the part, its transcription
 or extracted Markdown. It is `null` when no text is available.
 
+Audio and video clips run consecutively with a 30-second target. With
+transcription, a sentence ending at 32 seconds can move the cut there.
+The next clip starts at 32 seconds. PDF parts use consecutive page ranges,
+and TXT and Markdown parts target 500 words without repeating passages.
+
 Each source gets its own folder. Completed folders are reused by default.
-Use a fresh folder if inputs, model settings or the metadata format change.
+Use a fresh folder if inputs, settings or the metadata format change.
 
 Splitting runs locally. For optional transcription or text extraction with
 Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).

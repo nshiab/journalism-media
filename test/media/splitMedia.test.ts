@@ -109,8 +109,9 @@ test("validates settings, sources and destinations even with skip enabled", asyn
   await expect(splitMedia("protected/inputs", "protected", { skip: true })).rejects.toThrow();
   await expect(splitMedia("missing/*.txt", "protected", { skip: true })).rejects.toThrow();
   for (const invalid of [
-    { video: { seconds: 5, overlap: 5 } },
-    { audio: { overlap: -1 } },
+    { video: { seconds: 30, overlap: 5 } },
+    { audio: { seconds: 30, overlap: 0 } },
+    { audio: { seconds: 0 } },
     { pdf: { pages: 0 } },
     { text: { words: 5, tolerance: 5 } },
     { text: { paragraphs: 0 } },
@@ -163,12 +164,17 @@ test("splits PDFs by page in order, including a final partial group", async () =
   expect(widths).toEqual([[100, 200], [300]]);
 });
 
-test("splits MP4 and MP3 into 30-second clips with 5-second overlaps and preserves primary audio and video", async () => {
+test("splits MP4 and MP3 into consecutive clips and preserves primary audio and video", async () => {
   const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "clips");
   for (const type of ["video", "audio"]) {
     const clips = rows.filter((row) => row.type === type);
-    expect(clips.map((row) => row.start)).toEqual([0, 25, 50, 75, 100]);
-    expect(clips.slice(0, -1).map((row) => row.duration)).toEqual([30, 30, 30, 30]);
+    expect(clips.map((row) => row.start)).toEqual(
+      type === "video" ? [0, 30, 60, 90, 120] : [0, 30, 60, 90],
+    );
+    for (const [index, clip] of clips.slice(0, -1).entries()) {
+      expect(clip.duration).toBe(30);
+      expect(clip.end).toBe(clips[index + 1].start);
+    }
   }
   for (const row of rows) {
     expect(row.textContent).toBeNull();
@@ -205,40 +211,41 @@ function wav(seconds: number) {
   return data;
 }
 
-test("defaults to 30-second WAV clips with 5 seconds of overlap", async () => {
-  await writeFile("default.wav", wav(55));
+test("splits 90 seconds of WAV into three consecutive 30-second clips by default", async () => {
+  await writeFile("default.wav", wav(90));
   const rows = await splitMedia("default.wav", "default-wav");
   expect(rows.map((row) => [row.start, row.end])).toEqual([
     [0, 30],
-    [25, 55],
+    [30, 60],
+    [60, 90],
   ]);
 });
 
-test("produces exact PCM WAV windows with no extra overlap-only tail", async () => {
+test("preserves the last second of PCM audio with a three-second target", async () => {
   await writeFile("recording.wav", wav(4));
-  const rows = await splitMedia("recording.wav", "wav", { audio: { seconds: 3, overlap: 2 } });
+  const rows = await splitMedia("recording.wav", "wav", { audio: { seconds: 3 } });
   expect(rows.map((p) => [p.start, p.end])).toEqual([
     [0, 3],
-    [1, 4],
+    [3, 4],
   ]);
   for (const row of rows) {
     expect(row.textContent).toBeNull();
     const input = new Input({ source: new FilePathSource(row.path), formats: [WAVE] });
     try {
-      expect(await input.computeDuration()).toBe(3);
+      expect(await input.computeDuration()).toBe(row.duration);
     } finally {
       input.dispose();
     }
   }
 });
 
-test("honors separate audio and video settings with zero overlap", async () => {
+test("honors separate audio and video targets", async () => {
   const rows = await splitMedia(["test/data/media/*.mp4", "test/data/media/tone.mp3"], "custom", {
-    audio: { seconds: 50, overlap: 0 },
-    video: { seconds: 100, overlap: 10 },
+    audio: { seconds: 50 },
+    video: { seconds: 100 },
   });
   expect(rows.filter((row) => row.type === "audio").map((row) => row.start)).toEqual([0, 50, 100]);
-  expect(rows.filter((row) => row.type === "video").map((row) => row.start)).toEqual([0, 90]);
+  expect(rows.filter((row) => row.type === "video").map((row) => row.start)).toEqual([0, 100]);
 });
 
 test("rejects broken input without leaving a partial file that would be skipped on rerun", async () => {
@@ -375,7 +382,7 @@ test("failed preflight does not count restored usage twice on retry", async () =
 
 test("fractional cuts do not write an extra empty WAV file", async () => {
   await writeFile("short.wav", wav(1));
-  const rows = await splitMedia("short.wav", "tenths", { audio: { seconds: 0.1, overlap: 0 } });
+  const rows = await splitMedia("short.wav", "tenths", { audio: { seconds: 0.1 } });
   expect(rows).toHaveLength(10);
   expect(rows.at(-1)?.end).toBe(1);
   for (const row of rows) expect((await readFile(row.path)).length).toBeGreaterThan(44);

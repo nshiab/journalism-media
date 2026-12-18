@@ -24,13 +24,10 @@ import {
 import createExtractor, { type Extractor, mapLimited } from "./helpers/extract.ts";
 import splitText from "./helpers/splitText.ts";
 
-const timing = z
-  .strictObject({
-    seconds: z.number().positive().default(30),
-    overlap: z.number().nonnegative().default(5),
-    tolerance: z.number().nonnegative().optional(),
-  })
-  .refine(({ seconds, overlap }) => overlap < seconds, "Overlap must be shorter than each clip.");
+const timing = z.strictObject({
+  seconds: z.number().positive().default(30),
+  tolerance: z.number().nonnegative().optional(),
+});
 
 const settings = z.strictObject({
   audio: timing.prefault({}),
@@ -476,7 +473,7 @@ async function writeSource(
  *
  * Each folder includes `metadata.json` with the returned rows and `metrics.json`
  * with the source's AI usage. Completed folders are reused by default.
- * Use a fresh folder if inputs, model settings or the metadata format change.
+ * Use a fresh folder if inputs, settings or the metadata format change.
  *
  * MP4 and MP3 playback can extend beyond the requested times to include complete
  * frames or audio packets. Only the primary video and audio tracks are kept.
@@ -485,14 +482,19 @@ async function writeSource(
  * To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
  * `transcription.model`. Only the audio track is sent for MP4 files.
  *
- * Transcription adjusts cuts to favor sentence endings, pauses, then word or
- * segment endings. Overlapping clips can share text. When a cut falls inside
- * an Ollama segment, clip text assumes the words are evenly spaced.
+ * Clips target 30 seconds by default. Each clip starts at the previous
+ * clip's end. With transcription, the library looks within five seconds
+ * of the target by default for a sentence ending, then a pause of
+ * at least 0.4 seconds, then a word or segment ending. If none is available,
+ * it cuts at the target. A short remainder within that window joins the last clip.
+ * A word belongs to the clip containing its midpoint. A midpoint exactly on
+ * a cut goes to the next clip. For Ollama segments, word spacing is estimated.
  * Each transcribed recording gets one `textContent.md` with timestamps
  * from the original recording.
  * Audio over 15 minutes is transcribed in roughly ten-minute sections with
- * five seconds of overlap. With diarization enabled, speaker labels restart
- * in each section. Check quotes and speaker identities against the recording.
+ * five seconds of overlap only between temporary requests. With diarization
+ * enabled, speaker labels restart in each section. Check quotes and speaker
+ * identities against the recording.
  *
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
@@ -523,7 +525,7 @@ async function writeSource(
  * import { splitMedia } from "@nshiab/journalism-media";
  *
  * const parts = await splitMedia("data/raw", "data/parts", {
- *   video: { seconds: 60, overlap: 5 },
+ *   video: { seconds: 60 },
  *   pdf: { pages: 2 },
  *   text: { paragraphs: 3 },
  *   verbose: true,
@@ -638,17 +640,13 @@ export default async function splitMedia(
     video?: {
       /** Target clip length. Defaults to 30 seconds. */
       seconds?: number;
-      /** Time shared with the next clip. Defaults to 5 seconds. */
-      overlap?: number;
-      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing. */
+      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing. */
       tolerance?: number;
     };
     audio?: {
       /** Target clip length. Defaults to 30 seconds. */
       seconds?: number;
-      /** Time shared with the next clip. Defaults to 5 seconds. */
-      overlap?: number;
-      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing. */
+      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing. */
       tolerance?: number;
     };
     pdf?: {

@@ -136,7 +136,7 @@ test("retries within the pool and reuses completed sections when repairing a fai
   const run = () =>
     splitMedia(sources, "recovery", {
       transcription: { concurrency: 2, apiKey: "test", cache: false, retry: 1 },
-      audio: { seconds: 300, overlap: 0, tolerance: 0 },
+      audio: { seconds: 300, tolerance: 0 },
       metrics,
     });
   const failed = await run();

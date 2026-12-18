@@ -49,6 +49,8 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
   });
   expect(fetch).toHaveBeenCalledOnce();
   expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "News today." });
+  expect(rows[1]).toMatchObject({ start: 32, textContent: null });
+  expect(rows.flatMap((row) => row.textContent ?? [])).toEqual(["News today."]);
   expect(rows.at(-1)?.textContent).toBeNull();
   expect(log).not.toHaveBeenCalled();
 });
@@ -144,7 +146,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   });
   expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "Opening." });
   const shared = rows.filter((row) => row.textContent?.includes("Shared."));
-  expect(shared.length).toBeGreaterThan(0);
+  expect(shared).toHaveLength(1);
   for (const row of shared) {
     expect(row.textContent).toBe("Shared.");
     expect(row.start).toBeLessThanOrEqual(599.9);
@@ -240,6 +242,7 @@ test("checks for existing clips before sending audio and never transcribes twice
   const source = "test/data/media/tone.mp3";
   const rows = await splitMedia(source, "existing", options);
   expect(rows[0]).toMatchObject({ end: 27, textContent: "Report." });
+  expect(rows[1]).toMatchObject({ start: 27, textContent: null });
   await expect(splitMedia(source, "existing", { ...options, skip: false })).rejects.toThrow(
     /already exists/,
   );
@@ -255,7 +258,7 @@ test("rejects conflicting provider settings before sending audio", async () => {
   ).rejects.toThrow(/only one provider/);
 });
 
-test("distinguishes one transcription request from five video clips and a text file", async () => {
+test("distinguishes one transcription request from four video clips and a text file", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [{ word: "Private.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "Private.", words } }];
@@ -302,12 +305,12 @@ test("distinguishes one transcription request from five video clips and a text f
     ],
     ["Transcription complete. 1 Gemini request, 0 cache hits."],
     ["[File 1 of 2] interview.mp4 — Splitting"],
-    ["[File 1 of 2] interview.mp4 — 5 clips created, 0 skipped"],
+    ["[File 1 of 2] interview.mp4 — 4 clips created, 0 skipped"],
     ["[File 2 of 2] notes.txt — Splitting"],
     ["[File 2 of 2] notes.txt — 1 output file created, 0 skipped"],
   ]);
   expect(log).toHaveBeenLastCalledWith(
-    expect.stringContaining("6 output files created, 0 skipped."),
+    expect.stringContaining("5 output files created, 0 skipped."),
   );
   const { totalCost, totalDurationMs } = metrics;
   expect(totalCost).toBeGreaterThan(0);
@@ -494,7 +497,7 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
     vertex: false,
     cache: false,
   };
-  const audio = { seconds: 600, overlap: 0, tolerance: 0 };
+  const audio = { seconds: 600, tolerance: 0 };
   const rows = await splitMedia("long.wav", "hour", { transcription, audio });
   expect(requested).toEqual(Array(6).fill(true));
   expect(rows).toHaveLength(6);
@@ -540,7 +543,7 @@ test("keeps both sides of a shared phrase across long Ollama segments", async ()
     });
   });
   const rows = await splitMedia("long.wav", "output", {
-    audio: { overlap: 0, tolerance: 0 },
+    audio: { tolerance: 0 },
     transcription: { provider: "ollama", model: "test", cache: false },
   });
   const txt = await readFile("output/long.wav/textContent.md", "utf8");
@@ -598,7 +601,7 @@ test("an empty Ollama section leaves other sections available for repair", async
   const run = () =>
     splitMedia("long.wav", "empty-section", {
       transcription: { provider: "ollama", model: "test", cache: false },
-      audio: { seconds: 300, overlap: 0, tolerance: 0 },
+      audio: { seconds: 300, tolerance: 0 },
     });
   const rows = await run();
   expect(rows[0]).toMatchObject({ textContent: "Opening.", error: null });

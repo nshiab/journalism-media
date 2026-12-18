@@ -36,8 +36,13 @@ console.table(parts);
 Each row includes `textContent` with the text of the part, its transcription
 or extracted Markdown. It is `null` when no text is available.
 
+Audio and video clips run consecutively with a 30-second target. With
+transcription, a sentence ending at 32 seconds can move the cut there.
+The next clip starts at 32 seconds. PDF parts use consecutive page ranges,
+and TXT and Markdown parts target 500 words without repeating passages.
+
 Each source gets its own folder. Completed folders are reused by default.
-Use a fresh folder if inputs, model settings or the metadata format change.
+Use a fresh folder if inputs, settings or the metadata format change.
 
 Splitting runs locally. For optional transcription or text extraction with
 Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
@@ -88,7 +93,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:634](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L634)
+Defined in: [splitMedia.ts:636](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L636)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -96,7 +101,7 @@ For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 
 Each folder includes `metadata.json` with the returned rows and `metrics.json`
 with the source's AI usage. Completed folders are reused by default.
-Use a fresh folder if inputs, model settings or the metadata format change.
+Use a fresh folder if inputs, settings or the metadata format change.
 
 MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
@@ -105,14 +110,19 @@ For transcription or extraction, install `@nshiab/journalism-ai`.
 To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
 `transcription.model`. Only the audio track is sent for MP4 files.
 
-Transcription adjusts cuts to favor sentence endings, pauses, then word or
-segment endings. Overlapping clips can share text. When a cut falls inside
-an Ollama segment, clip text assumes the words are evenly spaced.
+Clips target 30 seconds by default. Each clip starts at the previous
+clip's end. With transcription, the library looks within five seconds
+of the target by default for a sentence ending, then a pause of
+at least 0.4 seconds, then a word or segment ending. If none is available,
+it cuts at the target. A short remainder within that window joins the last clip.
+A word belongs to the clip containing its midpoint. A midpoint exactly on
+a cut goes to the next clip. For Ollama segments, word spacing is estimated.
 Each transcribed recording gets one `textContent.md` with timestamps
 from the original recording.
 Audio over 15 minutes is transcribed in roughly ten-minute sections with
-five seconds of overlap. With diarization enabled, speaker labels restart
-in each section. Check quotes and speaker identities against the recording.
+five seconds of overlap only between temporary requests. With diarization
+enabled, speaker labels restart in each section. Check quotes and speaker
+identities against the recording.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
@@ -158,15 +168,9 @@ Destination folder. It cannot contain the source.
 
 ###### audio?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; `tolerance?`: `number`; \}
 
 Audio clip settings in seconds.
-
-###### audio.overlap?
-
-`number`
-
-Time shared with the next clip. Defaults to 5 seconds.
 
 ###### audio.seconds?
 
@@ -178,7 +182,7 @@ Target clip length. Defaults to 30 seconds.
 
 `number`
 
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing.
 
 ###### extraction?
 
@@ -332,15 +336,9 @@ generated text or credentials. Defaults to `false`.
 
 ###### video?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; `tolerance?`: `number`; \}
 
 Video clip settings in seconds.
-
-###### video.overlap?
-
-`number`
-
-Time shared with the next clip. Defaults to 5 seconds.
 
 ###### video.seconds?
 
@@ -352,7 +350,7 @@ Target clip length. Defaults to 30 seconds.
 
 `number`
 
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+Maximum shift for speech boundaries. Defaults to 5 seconds, capped at half the target. Use 0 for fixed timing.
 
 #### Returns
 
@@ -372,7 +370,7 @@ incomplete AI results and is `null` otherwise.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const parts = await splitMedia("data/raw", "data/parts", {
-  video: { seconds: 60, overlap: 5 },
+  video: { seconds: 60 },
   pdf: { pages: 2 },
   text: { paragraphs: 3 },
   verbose: true,
