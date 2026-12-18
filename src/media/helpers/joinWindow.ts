@@ -94,8 +94,13 @@ function alignment(left: Token[], right: Token[], start: number, end: number) {
     let from = first;
     for (let until = first; until <= last; until++) {
       if (until < last && sameWord(left[until], right[until - offset])) continue;
+      // A shifted match can leave unmatched speech on both sides. Only
+      // treat the extra context as clipped if it reaches the request edge.
+      const prefix = from === first && (!first || left[first - 1].end <= start + maxDrift);
+      const suffix =
+        until === last && (!right[last - offset] || right[last - offset].start >= end - maxDrift);
       if (
-        (from === first || until === last) &&
+        (prefix || suffix || (from === first && until === last)) &&
         until - from > longest &&
         left[from].start <= right[until - offset - 1].end &&
         right[from - offset].start <= left[until - 1].end
@@ -191,9 +196,9 @@ export default function joinWindow(
   previousEnd: number,
 ) {
   let from = timeline.length;
-  while (from && timeline[from - 1].end >= start) from--;
+  while (from && timeline[from - 1].end >= start - maxDrift) from--;
   let until = 0;
-  while (until < next.length && next[until].start <= previousEnd) until++;
+  while (until < next.length && next[until].start <= previousEnd + maxDrift) until++;
   const left = tokens(timeline.splice(from));
   const right = tokens(next.slice(0, until));
   // A provider segment can span an entire request. Preserve everything
@@ -205,7 +210,20 @@ export default function joinWindow(
   while (tail && right[tail - 1].end > previousEnd && right[tail - 1].start >= previousEnd) tail--;
   const earlier = left.slice(head);
   const later = right.slice(0, tail);
-  const joined = tryJoin(earlier, later, start, previousEnd);
+  let joined = tryJoin(earlier, later, start, previousEnd);
+  // A short phrase can straddle the edge in just one response. If the
+  // surrounding words confirm the entire phrase, the outside words are
+  // already preserved below. Keep only the shorter portion inside.
+  if (!joined && earlier.length !== later.length) {
+    const size = Math.max(earlier.length, later.length);
+    if (
+      size <= left.length &&
+      size <= right.length &&
+      left.slice(-size).every((word, i) => sameWord(word, right[i]))
+    ) {
+      joined = earlier.length < later.length ? earlier : later;
+    }
+  }
   const shared = joined ?? chooseReading(earlier, later, start, previousEnd);
   const merged = left.slice(0, head).concat(shared, right.slice(tail));
 

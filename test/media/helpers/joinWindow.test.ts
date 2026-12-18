@@ -156,6 +156,29 @@ test("a matching phrase cannot connect a disputed negation to a different amount
   expect([a, b]).toContain(merge(timed(1, a, 598, 0.25), timed(2, b, 598.25, 0.25)));
 });
 
+test.each([
+  ["We never agreed to pay them five dollars.", "Agreed to pay them six dollars.", 0.5],
+  [
+    "We never said we paid the seller five dollars.",
+    "We paid the seller nine thousand dollars.",
+    0.75,
+  ],
+])("flags the disagreement instead of joining an interior phrase in %s", (a, b, shift) => {
+  const left = timed(1, a, 598, 0.25);
+  expect(joinWindow(left, timed(2, b, 598 + shift, 0.25), 585, 615)).toEqual({
+    start: 585,
+    end: 615,
+  });
+  expect([a, b]).toContain(left.map((unit) => unit.text).join(" "));
+});
+
+test.each([584.75, 614.25])("keeps a sentence once across the shared edge near %s", (start) => {
+  const text = "They said no.";
+  const left = timed(1, text, start, 0.25);
+  expect(joinWindow(left, timed(2, text, start + 0.25, 0.25), 585, 615)).toBeUndefined();
+  expect(left.map((unit) => unit.text).join(" ")).toBe(text);
+});
+
 test("uses the middle of an unpunctuated phrase when a word drifts past the overlap", () => {
   const text = "one two three four five six seven eight";
   const left = timed(1, text, 10, 0.25);
