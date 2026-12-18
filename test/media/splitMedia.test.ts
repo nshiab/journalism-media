@@ -32,8 +32,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     pageStart: null,
     pageEnd: null,
     words: 1,
-    transcription: null,
-    extraction: null,
+    textContent: "Hello",
   });
   expect(await run()).toEqual(rows);
   expect(await splitMedia("folder/*", "shallow")).toHaveLength(1);
@@ -46,6 +45,7 @@ test("skip defaults to true and explicit false rejects a later conflict before w
   const text = { words: 3, tolerance: 1 };
   const saved = await splitMedia("notes.txt", "notes-out", { text });
   const [a, b] = saved;
+  expect(saved.map((row) => row.textContent)).toEqual(["One two", "three four five."]);
   expect(await readFile(a.path, "utf8")).toBe("One two");
   expect(await readFile(b.path, "utf8")).toBe("three four five.");
   await writeFile(b.path, "edited");
@@ -81,10 +81,9 @@ test("trims Markdown segments, keeps internal whitespace and skips blank text fi
     "story-002.md",
   ]);
   expect(await readFile("trimmed/blank.txt/metadata.json", "utf8")).toBe("[]\n");
-  expect(await Promise.all(rows.map((row) => readFile(row.path, "utf8")))).toEqual([
-    "First  line.\n\n  Second.",
-    "Third.",
-  ]);
+  expect(rows.map((row) => row.textContent)).toEqual(["First  line.\n\n  Second.", "Third."]);
+  for (const row of rows) expect(await readFile(row.path, "utf8")).toBe(row.textContent);
+  expect(JSON.parse(await readFile("trimmed/story.md/metadata.json", "utf8"))).toEqual(rows);
 });
 
 test("allows unrelated files and rejects unknown options without deleting anything", async () => {
@@ -156,6 +155,7 @@ test("splits PDFs by page in order, including a final partial group", async () =
   ]);
   const widths = [];
   for (const row of rows) {
+    expect(row.textContent).toBeNull();
     const part = await PDFDocument.load(await readFile(row.path));
     widths.push(part.getPages().map((page) => page.getWidth()));
   }
@@ -170,6 +170,7 @@ test("splits MP4 and MP3 into 30-second clips with 5-second overlaps and preserv
     expect(clips.slice(0, -1).map((row) => row.duration)).toEqual([30, 30, 30, 30]);
   }
   for (const row of rows) {
+    expect(row.textContent).toBeNull();
     const input = new Input({ source: new FilePathSource(row.path), formats: [MP3, MP4] });
     try {
       expect(await input.getPrimaryAudioTrack()).toBeTruthy();
@@ -220,6 +221,7 @@ test("produces exact PCM WAV windows with no extra overlap-only tail", async () 
     [1, 4],
   ]);
   for (const row of rows) {
+    expect(row.textContent).toBeNull();
     const input = new Input({ source: new FilePathSource(row.path), formats: [WAVE] });
     try {
       expect(await input.computeDuration()).toBe(3);
@@ -314,14 +316,14 @@ test("rejects nested source output folders before writing either source", async 
 test("a repair never removes a handwritten transcript or silently replaces it", async () => {
   await writeFile("manual.wav", wav(1));
   const [row] = await splitMedia("manual.wav", "manual");
-  const path = "manual/manual.wav/transcription.md";
+  const path = "manual/manual.wav/textContent.md";
   await writeFile(path, "Handwritten notes");
   await rm(row.path);
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
   try {
     await expect(
       splitMedia("manual.wav", "manual", { transcription: { provider: "ollama", model: "test" } }),
-    ).rejects.toThrow(/transcription\.md/);
+    ).rejects.toThrow(/textContent\.md/);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
@@ -347,7 +349,7 @@ test("rejects empty recording metadata, invalid times, page ranges and word coun
         ? [[], [{ ...row, duration: 0 }], [{ ...row, end: null }], [{ ...row, duration: 2 }]]
         : row.type === "pdf"
           ? [[{ ...row, pageStart: 2 }], [{ ...row, pageEnd: null }]]
-          : [[{ ...row, words: 0 }], [{ ...row, start: 1 }]];
+          : [[{ ...row, words: 0 }], [{ ...row, start: 1 }], [{ ...row, textContent: null }]];
     for (const rows of invalid) {
       await writeFile(path, JSON.stringify(rows));
       await expect(splitMedia(source, "invalid")).rejects.toThrow();

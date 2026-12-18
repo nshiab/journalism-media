@@ -33,8 +33,11 @@ const parts = await splitMedia("data/raw", "data/parts");
 console.table(parts);
 ```
 
-Each source gets its own folder. Completed folders are reused by default,
-so choose a new output folder when changing inputs or settings.
+Each row includes `textContent` with the text of the part, its transcription
+or extracted Markdown. It is `null` when no text is available.
+
+Each source gets its own folder. Completed folders are reused by default.
+Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
 
 Splitting runs locally. For optional transcription or text extraction with
 Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).

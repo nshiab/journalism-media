@@ -69,7 +69,7 @@ test("one rolling limit spans sections and files, preserving source order", asyn
   expect(peak).toBe(2);
   expect(completion).toEqual([2, 3, 1, 4]);
   expect(
-    rows.filter((row) => row.transcription).map((row) => [basename(row.source), row.transcription]),
+    rows.filter((row) => row.textContent).map((row) => [basename(row.source), row.textContent]),
   ).toEqual([
     ["a.wav", "1 2"],
     ["blue.mp4", "3"],
@@ -98,7 +98,7 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     totalUncachedCost: 0.75,
     totalDurationMs: 30,
   });
-  const txt = await readFile("out/a.wav/transcription.md", "utf8");
+  const txt = await readFile("out/a.wav/textContent.md", "utf8");
   expect(txt.match(/Speaker labels apply only to this section/g)).toHaveLength(2);
   for (const [path] of provider.mock.calls.slice(0, 3)) {
     expect(existsSync(dirname(path))).toBe(false);
