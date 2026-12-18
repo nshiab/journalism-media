@@ -4,7 +4,8 @@
 
 # The Journalism Library (Media functions)
 
-Split video, audio, PDFs and text into smaller files for journalism projects.
+Split video, audio, PDFs and text for journalism projects. Extract text and
+tables from images and PDF pages.
 Part of the [journalism library](https://github.com/nshiab/journalism).
 
 The library is maintained by [Nael Shiab](https://naelshiab.com/), computational
@@ -35,8 +36,8 @@ console.table(parts);
 Each source gets its own folder. Completed folders are reused by default,
 so choose a new output folder when changing inputs or settings.
 
-Splitting runs locally. For optional transcription with Gemini or Ollama,
-also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
+Splitting runs locally. For optional transcription or text extraction with
+Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
 
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.

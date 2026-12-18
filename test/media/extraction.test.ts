@@ -1,0 +1,308 @@
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { PDFDocument } from "@pdfme/pdf-lib";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { z } from "zod";
+import { splitMedia } from "../../src/index.ts";
+
+const fetch = vi.fn<typeof globalThis.fetch>();
+const gemini = { apiKey: "test-key", vertex: false, model: "gemini-3.1-flash-lite" };
+const table = "| Year | Cost |\n| --- | --- |\n| 2025 | $1,250.00 |";
+const requestSchema = z.object({
+  contents: z.array(
+    z.object({
+      parts: z.tuple([
+        z.object({ text: z.string() }),
+        z.object({ inlineData: z.object({ mimeType: z.string(), data: z.string() }) }),
+      ]),
+    }),
+  ),
+  generationConfig: z.object({ responseMimeType: z.literal("application/json") }),
+});
+
+beforeEach(() => vi.stubGlobal("fetch", fetch));
+afterEach(() => {
+  fetch.mockReset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function reply(value: unknown) {
+  const parts = [{ text: JSON.stringify(value) }];
+  return Response.json({
+    candidates: [{ finishReason: "STOP", content: { role: "model", parts } }],
+    usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+  });
+}
+
+async function report(path: string, height = 400) {
+  const pdf = await PDFDocument.create();
+  for (const width of [100, 200, 300]) pdf.addPage([width, height]);
+  await writeFile(path, await pdf.save());
+}
+
+test("images keep their filenames and bytes with extraction off", async () => {
+  await mkdir("photos");
+  for (const name of ["a.png", "b.JPG", "c.jpeg", "d.webp"])
+    await writeFile(join("photos", name), name);
+  const rows = await splitMedia("photos", "copies");
+  expect(rows).toHaveLength(4);
+  for (const row of rows) {
+    const name = basename(row.source);
+    expect(row).toMatchObject({
+      type: "image",
+      path: resolve("copies", name, name),
+      index: 1,
+      words: null,
+      pageStart: null,
+    });
+    expect(row).not.toHaveProperty("extraction");
+    expect(await readFile(row.path, "utf8")).toBe(name);
+  }
+  expect(await splitMedia("photos", "copies")).toEqual(rows);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("extracts the actual PDF parts, preserves order, restores metrics and repairs from cache", async () => {
+  await report("report.pdf");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const release = Promise.withResolvers<void>();
+  const sizes: number[] = [];
+  fetch.mockImplementation(async (_url, init) => {
+    if (typeof init?.body !== "string") throw new Error("Expected Gemini JSON");
+    const [prompt, file] = requestSchema.parse(JSON.parse(init.body)).contents[0].parts;
+    expect(prompt.text).toContain("Preserve numbers");
+    expect(file.inlineData.mimeType).toBe("application/pdf");
+    const part = await PDFDocument.load(Buffer.from(file.inlineData.data, "base64"));
+    sizes.push(part.getPageCount());
+    if (part.getPageCount() === 2) await release.promise;
+    else release.resolve();
+    return reply({ text: part.getPageCount() === 2 ? table : null });
+  });
+  const metrics = { totalCost: 0 };
+  const options = { pdf: { pages: 2 }, extraction: { ...gemini, concurrency: 2 }, verbose: true };
+  const rows = await splitMedia("report.pdf", "extract", { ...options, metrics });
+  expect(sizes.sort((a, b) => a - b)).toEqual([1, 2]);
+  expect(rows.map((row) => [row.pageStart, row.pageEnd, row.extraction])).toEqual([
+    [1, 2, table],
+    [3, 3, null],
+  ]);
+  expect(metrics).toMatchObject({
+    totalRequests: 2,
+    totalCacheHits: 0,
+    totalInputTokens: 20,
+    totalOutputTokens: 10,
+    totalUncachedCost: metrics.totalCost,
+  });
+  expect(metrics.totalCost).toBeGreaterThan(0);
+  const folder = "extract/report.pdf";
+  expect(await readFile(folder + "/extraction.md", "utf8")).toBe(
+    "# Pages 1–2\n\n" + table + "\n\n# Page 3\n",
+  );
+  expect(JSON.parse(await readFile(folder + "/metadata.json", "utf8"))).toEqual(rows);
+  expect(JSON.parse(await readFile(folder + "/metrics.json", "utf8"))).toEqual(metrics);
+  expect(JSON.stringify(log.mock.calls)).not.toMatch(/1,250|test-key/);
+  const restored = {};
+  expect(
+    await splitMedia("report.pdf", "extract", { extraction: true, metrics: restored }),
+  ).toEqual(rows);
+  expect(restored).toMatchObject({
+    totalCost: metrics.totalCost,
+    totalInputTokens: 20,
+    totalUncachedCost: 0,
+    totalRequests: 0,
+  });
+  for (const missing of ["extraction.md", "report-001.pdf", "metadata.json"]) {
+    await rm(join(folder, missing));
+    const repair = {};
+    expect(await splitMedia("report.pdf", "extract", { ...options, metrics: repair })).toEqual(
+      rows,
+    );
+    expect(repair).toMatchObject({
+      totalCacheHits: 2,
+      totalRequests: 0,
+      totalCost: metrics.totalCost,
+      totalUncachedCost: 0,
+    });
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("Ollama receives local image bytes, handles blank images and shares the limit across files", async () => {
+  vi.stubEnv("AI_EXTRACTION_PROVIDER", "ollama");
+  vi.stubEnv("AI_EXTRACTION_MODEL", "vision-test");
+  await mkdir("scans/sub", { recursive: true });
+  for (const name of ["a", "b", "c"]) await writeFile("scans/sub/" + name + ".png", name);
+  let active = 0;
+  let peak = 0;
+  const release = Promise.withResolvers<void>();
+  fetch.mockImplementation(async (_url, init) => {
+    if (typeof init?.body !== "string") throw new Error("Expected Ollama JSON");
+    const payload = z
+      .object({
+        model: z.literal("vision-test"),
+        messages: z.array(z.object({ images: z.array(z.string()) })),
+        format: z.object({ type: z.literal("object") }),
+      })
+      .parse(JSON.parse(init.body));
+    const value = Buffer.from(payload.messages[0].images[0], "base64").toString();
+    peak = Math.max(peak, ++active);
+    if (active === 2) release.resolve();
+    await release.promise;
+    active--;
+    return Response.json({
+      message: {
+        role: "assistant",
+        content: JSON.stringify({ text: value === "b" ? null : value }),
+      },
+      done: true,
+      done_reason: "stop",
+      prompt_eval_count: 4,
+      eval_count: 2,
+    });
+  });
+  const metrics = {};
+  const rows = await splitMedia("scans", "scanned", { extraction: { concurrency: 2 }, metrics });
+  expect(peak).toBe(2);
+  expect(rows.map((row) => row.extraction)).toEqual(["a", null, "c"]);
+  expect(await readFile("scanned/sub/b.png/extraction.md", "utf8")).toBe("");
+  expect(await readFile("scanned/sub/a.png/extraction.md", "utf8")).toBe("a\n");
+  expect(metrics).toMatchObject({
+    totalRequests: 3,
+    totalInputTokens: 12,
+    totalOutputTokens: 6,
+    totalCost: 0,
+  });
+  await rm("scanned/sub/b.png/extraction.md");
+  expect(await splitMedia("scans", "scanned", { extraction: true })).toEqual(rows);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+test("rejects unsupported PDFs before transcription or extraction, except on complete restores", async () => {
+  await report("unsupported.pdf");
+  await writeFile("shot.jpg", "picture");
+  const extraction: { provider: "ollama"; model: string } = { provider: "ollama", model: "test" };
+  const sources = ["shot.jpg", "test/data/media/tone.mp3", "unsupported.pdf"];
+  await expect(splitMedia(sources, "blocked", { transcription: true, extraction })).rejects.toThrow(
+    /Ollama extraction supports images only/,
+  );
+  expect(await readdir("blocked")).toEqual([]);
+  const saved = await splitMedia("unsupported.pdf", "blocked");
+  expect(await splitMedia("unsupported.pdf", "blocked", { extraction })).toEqual(saved);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("malformed output fails the source and stops queued work without caching the failure", async () => {
+  await report("failure.pdf", 500);
+  const metrics = {};
+  fetch
+    .mockResolvedValueOnce(reply({ text: 123 }))
+    .mockImplementation(async () => reply({ text: table }));
+  const options = { extraction: gemini };
+  await expect(splitMedia("failure.pdf", "failed", { ...options, metrics })).rejects.toThrow(
+    /failure.pdf.*Page 1/,
+  );
+  expect(metrics).toMatchObject({ totalErrors: 1, totalRequests: 1 });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await readdir("failed")).toEqual([]);
+  const rows = await splitMedia("failure.pdf", "failed", options);
+  expect(rows.map((row) => row.extraction)).toEqual([table, table, table]);
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+test("a repair protects handwritten extraction notes", async () => {
+  await writeFile("manual.png", "image");
+  const [row] = await splitMedia("manual.png", "manual");
+  await writeFile("manual/manual.png/extraction.md", "Private notes");
+  await rm(row.path);
+  await expect(splitMedia("manual.png", "manual", { extraction: gemini })).rejects.toThrow(
+    /Cannot overwrite/,
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await readFile("manual/manual.png/extraction.md", "utf8")).toBe("Private notes");
+});
+
+test("one batch keeps transcripts and extractions separate and combines their usage", async () => {
+  await writeFile("picture.jpg", "photo");
+  await writeFile("story.txt", "Text file");
+  const sources = ["picture.jpg", "story.txt", "test/data/media/tone.mp3"];
+  vi.stubEnv("AI_EXTRACTION_PROVIDER", "gemini");
+  vi.stubEnv("AI_EXTRACTION_MODEL", gemini.model);
+  vi.stubEnv("AI_KEY", "test");
+  vi.stubEnv("AI_PROJECT", undefined);
+  vi.stubEnv("AI_LOCATION", undefined);
+  fetch.mockImplementation(async (url, init) => {
+    const endpoint = url instanceof Request ? url.url : url.toString();
+    if (endpoint.includes("gemini-transcribe-1")) {
+      const audioTranscription = {
+        text: "Hello.",
+        words: [{ word: "Hello.", startOffset: "0s", endOffset: "1s" }],
+      };
+      return Response.json({
+        candidates: [{ finishReason: "STOP", content: { parts: [{ audioTranscription }] } }],
+        usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2 },
+      });
+    }
+    if (typeof init?.body !== "string") throw new Error("Missing Gemini input");
+    expect(endpoint).toContain(gemini.model);
+    const { inlineData } = requestSchema.parse(JSON.parse(init.body)).contents[0].parts[1];
+    expect(inlineData).toEqual({
+      mimeType: "image/jpeg",
+      data: Buffer.from("photo").toString("base64"),
+    });
+    return reply({ text: "Printed sign" });
+  });
+  const metrics = {};
+  const rows = await splitMedia(sources, "both", {
+    transcription: { ...gemini, model: "gemini-transcribe-1" },
+    extraction: true,
+    metrics,
+  });
+  expect(rows.find((row) => row.type === "image")).toMatchObject({
+    extraction: "Printed sign",
+    transcription: null,
+  });
+  expect(rows.find((row) => row.type === "audio")).toMatchObject({
+    extraction: null,
+    transcription: "Hello.",
+  });
+  expect(rows.find((row) => row.type === "text")).toMatchObject({
+    extraction: null,
+    transcription: null,
+  });
+  expect(rows.some((row) => "text" in row)).toBe(false);
+  expect(await readFile("both/tone.mp3/transcription.md", "utf8")).toContain("Hello.");
+  expect(metrics).toMatchObject({ totalRequests: 2, totalInputTokens: 13, totalOutputTokens: 7 });
+  const restored = {};
+  expect(await splitMedia(sources, "both", { metrics: restored })).toEqual(rows);
+  expect(restored).toMatchObject({
+    totalRequests: 0,
+    totalInputTokens: 13,
+    totalOutputTokens: 7,
+    totalUncachedCost: 0,
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("missing or conflicting extraction options fail before any provider request", async () => {
+  await writeFile("credentials.jpg", "image");
+  vi.stubEnv("AI_EXTRACTION_MODEL", undefined);
+  await expect(splitMedia("credentials.jpg", "no-model", { extraction: true })).rejects.toThrow(
+    /AI_EXTRACTION_MODEL/,
+  );
+  await expect(
+    splitMedia("credentials.jpg", "bad-provider", {
+      extraction: { provider: "ollama", vertex: true, model: "vision" },
+    }),
+  ).rejects.toThrow(/only one provider/);
+  await expect(
+    splitMedia("credentials.jpg", "bad-auth", {
+      extraction: { credentials: "credentials.json", vertex: false, model: "vision" },
+    }),
+  ).rejects.toThrow(/credentials/);
+  await expect(
+    splitMedia("credentials.jpg", "bad-limit", { extraction: { concurrency: 0 } }),
+  ).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});

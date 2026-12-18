@@ -9,7 +9,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
   await mkdir("folder/sub", { recursive: true });
   await writeFile("folder/sub/story.MD", "one two\n\nthree\n\nfour five");
   await writeFile("folder/story.txt", "Hello");
-  await writeFile("folder/skip.jpg", "unsupported");
+  await writeFile("folder/skip.csv", "unsupported");
   const run = () =>
     splitMedia(["folder", "folder/**/*.txt"], "folder/out", {
       text: { paragraphs: 2 },
@@ -312,14 +312,14 @@ test("rejects nested source output folders before writing either source", async 
 test("a repair never removes a handwritten transcript or silently replaces it", async () => {
   await writeFile("manual.wav", wav(1));
   const [row] = await splitMedia("manual.wav", "manual");
-  const path = "manual/manual.wav/transcription.txt";
+  const path = "manual/manual.wav/transcription.md";
   await writeFile(path, "Handwritten notes");
   await rm(row.path);
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
   try {
     await expect(
       splitMedia("manual.wav", "manual", { transcription: { provider: "ollama", model: "test" } }),
-    ).rejects.toThrow(/transcription\.txt/);
+    ).rejects.toThrow(/transcription\.md/);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();

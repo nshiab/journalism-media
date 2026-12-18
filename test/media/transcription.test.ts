@@ -165,9 +165,9 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   log.mockClear();
   const previous = { ...metrics };
   expect(await splitMedia("long.wav", "audio", { ...options, skip: true })).toEqual(rows);
-  const txt = await readFile("audio/long.wav/transcription.txt", "utf8");
-  expect(txt).toContain("--- Section 2 of 2 ---");
-  expect(txt).toContain("[00:19:52]\nClosing.");
+  const txt = await readFile("audio/long.wav/transcription.md", "utf8");
+  expect(txt).toContain("# Section 2 of 2");
+  expect(txt).toContain("**[00:19:52]**\n\nClosing.");
   expect(txt.match(/Shared\./g)).toHaveLength(1);
   expect(txt).not.toMatch(/Speaker/);
   expect(JSON.parse(await readFile("audio/long.wav/metadata.json", "utf8"))).toEqual(rows);
@@ -429,7 +429,7 @@ test("only incomplete recordings make new requests and their old usage is replac
   const metrics = { totalRequests: 0, totalInputTokens: 0 };
   const options = { transcription, metrics, verbose: true };
   expect(fetch).toHaveBeenCalledTimes(2);
-  for (const missing of ["metadata.json", "tone-002.mp3", "transcription.txt"]) {
+  for (const missing of ["metadata.json", "tone-002.mp3", "transcription.md"]) {
     const path = "incomplete/tone.mp3/" + missing;
     await rm(path);
     fetch.mockClear();
@@ -478,17 +478,17 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
   expect(requested).toEqual(Array(6).fill(true));
   expect(rows).toHaveLength(6);
   expect(rows.every((row) => row.transcription === "When? Yesterday. Thanks.")).toBe(true);
-  const txt = await readFile("hour/long.wav/transcription.txt", "utf8");
+  const txt = await readFile("hour/long.wav/transcription.md", "utf8");
   const warning =
     "Speaker labels apply only to this section. The same label may refer to a different person in another section.";
   for (let i = 0; i < 6; i++) {
     const time = i === 0 ? "00:00:03" : `00:${i * 10}:00`;
     expect(txt).toContain(
-      `--- Section ${i + 1} of 6 ---\n${warning}\n\n[${time}] Speaker 1\nWhen?`,
+      `# Section ${i + 1} of 6\n\n${warning}\n\n**[${time}] Speaker 1**\n\nWhen?`,
     );
   }
-  expect(txt.match(/Speaker 2\nYesterday\./g)).toHaveLength(6);
-  expect(txt.match(/\]\nThanks\./g)).toHaveLength(6);
+  expect(txt.match(/Speaker 2\*\*\n\nYesterday\./g)).toHaveLength(6);
+  expect(txt.match(/\]\*\*\n\nThanks\./g)).toHaveLength(6);
   expect(await splitMedia("long.wav", "hour", { transcription, skip: true, audio })).toEqual(rows);
   expect(fetch).toHaveBeenCalledTimes(6);
   requested.length = 0;
@@ -497,9 +497,9 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
     audio,
   });
   expect(requested).toEqual(Array(6).fill(false));
-  const plain = await readFile("unlabeled/long.wav/transcription.txt", "utf8");
+  const plain = await readFile("unlabeled/long.wav/transcription.md", "utf8");
   expect(plain).not.toContain("Speaker");
-  expect(plain).toContain("--- Section 6 of 6 ---");
+  expect(plain).toContain("# Section 6 of 6");
   expect(plain).toContain("[00:50:00]");
 });
 
@@ -522,7 +522,7 @@ test("keeps both sides of a shared phrase across long Ollama segments", async ()
     audio: { overlap: 0, tolerance: 0 },
     transcription: { provider: "ollama", model: "test", cache: false },
   });
-  const txt = await readFile("output/long.wav/transcription.txt", "utf8");
+  const txt = await readFile("output/long.wav/transcription.md", "utf8");
   expect(txt).toContain("Today we heard details. One two three four");
   expect(txt).toContain("then more news.");
   expect(txt.match(/one/gi)).toHaveLength(1);
