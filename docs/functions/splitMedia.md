@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:650](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L650)
+Defined in: [splitMedia.ts:678](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L678)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -50,9 +50,17 @@ It prefers a pause shared by both requests, then a shared sentence
 ending, then matching words near the middle. A period alone cannot
 justify switching between conflicting readings. Without a shared pause
 between sentences, the library keeps one version of a disputed passage.
-This can omit words that appear in only one reading. With
-diarization enabled, speaker labels restart in each section. Check
-quotes and figures against the recording.
+This can omit words that appear in only one reading. With diarization
+enabled, speaker labels restart in each section. Check quotes and
+figures against the recording.
+
+If the requests disagree and the library cannot find a reliable cut,
+each clip overlapping the shared interval gets `needsReview: true`.
+A warning lists the clip times, metadata paths and row indices even
+with `verbose: false`. After checking a clip against the recording, set
+its `needsReview` to `false` in the listed `metadata.json`. Subsequent
+runs that reuse the folder warn only for clips still marked for review.
+A review flag alone never triggers a retry.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
@@ -280,7 +288,9 @@ and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
 count. `textContent` contains the trimmed segment for TXT and MD files, plain
 speech for transcribed clips or extracted Markdown for images and PDF parts.
 It is `null` when no text is available. `error` contains a message for
-incomplete AI results and is `null` otherwise.
+incomplete AI results and is `null` otherwise. `needsReview` is a boolean
+indicating an unresolved transcription join. A value of `false` does
+not guarantee transcription accuracy.
 
 ## Examples
 

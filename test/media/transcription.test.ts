@@ -538,8 +538,9 @@ function spokenText(markdown: string) {
   return Array.from(markdown.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]).join(" ");
 }
 
-test("Gemini keeps one reading when each request misses a different word", async () => {
+test("conflicting readings warn until the affected clips are reviewed in metadata.json", async () => {
   await longRecording(1200);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const word = (word: string, start: number) => ({
     word,
     startOffset: `${start}s`,
@@ -550,21 +551,26 @@ test("Gemini keeps one reading when each request misses a different word", async
     [word("We", 580), word("approved", 600), word("this", 605)],
     [word("never", 9), word("approved", 15), word("deal.", 35)],
   ];
-  vi.stubGlobal("fetch", async () => {
+  const fetch = vi.fn(async () => {
     const words = sections.shift();
     const text = words?.map((item) => item.word).join(" ");
     const parts = [{ audioTranscription: { text, words, speakerLabel: "spk:0" } }];
     return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
   });
-  const rows = await splitMedia("long.wav", "merged", {
-    transcription: {
-      provider: "gemini",
-      model: "test",
-      apiKey: "test",
-      vertex: false,
-      cache: false,
-    },
-  });
+  vi.stubGlobal("fetch", fetch);
+  const metrics = { totalFailures: 0, totalErrors: 0, totalRetries: 0 };
+  const run = () =>
+    splitMedia("long.wav", "merged", {
+      metrics,
+      transcription: {
+        provider: "gemini",
+        model: "test",
+        apiKey: "test",
+        vertex: false,
+        cache: false,
+      },
+    });
+  const rows = await run();
   // Recovering "this" would require going back to section 1 after "never".
   const expected = "We never approved deal.";
   expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
@@ -572,6 +578,47 @@ test("Gemini keeps one reading when each request misses a different word", async
   expect(spokenText(txt)).toBe(expected);
   expect(txt).toContain("**[00:10:00] Speaker 1**\n\napproved");
   expect(txt).toContain("**[00:09:54] Speaker 1**\n\nnever");
+
+  const path = "merged/long.wav/metadata.json";
+  const flagged = rows.filter((row) => row.needsReview);
+  expect(flagged.map((row) => row.index)).toEqual([10, 11]);
+  expect(rows.every((row) => row.error === null)).toBe(true);
+  expect(metrics).toMatchObject({
+    totalRequests: 2,
+    totalFailures: 0,
+    totalErrors: 0,
+    totalRetries: 0,
+  });
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(rows);
+  expect(warn).toHaveBeenCalledOnce();
+  const message = String(warn.mock.calls[0][0]).replaceAll("\\", "/");
+  expect(message).toContain("merged/long.wav/metadata.json");
+  expect(message).toContain("long.wav");
+  expect(message).toContain("00:09:00");
+  expect(message).toContain("index 10");
+  expect(message).toContain("index 11");
+  expect(message).toContain("needsReview");
+  expect(message).toContain("false");
+  expect(message).not.toContain("approved");
+
+  warn.mockClear();
+  expect(await run()).toEqual(rows);
+  expect(warn).toHaveBeenCalledOnce();
+  expect(String(warn.mock.calls[0][0]).replaceAll("\\", "/")).toBe(message);
+
+  // Acknowledge the clips separately. Reusing the folder must not call Gemini.
+  for (const row of flagged) {
+    warn.mockClear();
+    row.needsReview = false;
+    await writeFile(path, JSON.stringify(rows));
+    expect(await run()).toEqual(rows);
+    if (row.index === 10) {
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).not.toContain("index 10");
+      expect(warn.mock.calls[0][0]).toContain("index 11");
+    } else expect(warn).not.toHaveBeenCalled();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 test("a correction stays with its speaker when Gemini writes the amount two ways", async () => {
@@ -608,6 +655,7 @@ test("a correction stays with its speaker when Gemini writes the amount two ways
     transcription: { model: "test", apiKey: "test", vertex: false, cache: false },
   });
   const txt = await readFile("correction/long.wav/textContent.md", "utf8");
+  expect(rows.every((row) => row.needsReview === false)).toBe(true);
   expect(txt).toContain(`**[00:09:56] Speaker 1**\n\n${first}\n\n# Section 2 of 2`);
   expect(txt).toContain(`**[00:10:01] Speaker 1**\n\n${answer}`);
   expect(spokenText(txt)).toBe(`${first} ${answer}`);

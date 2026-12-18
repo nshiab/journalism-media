@@ -142,7 +142,7 @@ function transition(left: Token[], right: Token[], midpoint: number, match?: Mat
   return best;
 }
 
-function reconcile(left: Token[], right: Token[], start: number, end: number) {
+function tryJoin(left: Token[], right: Token[], start: number, end: number) {
   if (!left.length || !right.length) return left.concat(right);
   const final = lastToken(left);
   // Adjacent speech, including repeats, can overlap by a few milliseconds.
@@ -168,13 +168,13 @@ function reconcile(left: Token[], right: Token[], start: number, end: number) {
         return left.slice(0, leftStart).concat(right);
       if (right[length].start >= final.end) return left.concat(right.slice(length));
     }
-  } else {
-    const joined = continuation(left, right);
-    if (joined) return joined;
-  }
+  } else return continuation(left, right);
+}
 
+function chooseReading(left: Token[], right: Token[], start: number, end: number) {
   // With no safe transition, keep one reading of the entire shared span.
   // Prefer the side with context at a clipped edge, then the fuller reading.
+  const final = lastToken(left);
   const first = Math.min(left[0].start, right[0].start);
   const last = Math.max(final.end, lastToken(right).end);
   if (first < start && last <= end) return left;
@@ -203,7 +203,10 @@ export default function joinWindow(
   while (head < left.length && left[head].start < start && left[head].end <= start) head++;
   let tail = right.length;
   while (tail && right[tail - 1].end > previousEnd && right[tail - 1].start >= previousEnd) tail--;
-  const shared = reconcile(left.slice(head), right.slice(0, tail), start, previousEnd);
+  const earlier = left.slice(head);
+  const later = right.slice(0, tail);
+  const joined = tryJoin(earlier, later, start, previousEnd);
+  const shared = joined ?? chooseReading(earlier, later, start, previousEnd);
   const merged = left.slice(0, head).concat(shared, right.slice(tail));
 
   // Rebuild contiguous runs from the original segments. Never mutate a
@@ -218,4 +221,11 @@ export default function joinWindow(
     timeline.push({ ...unit, text, start: begin, end: Math.max(begin, last.end) });
   }
   for (let i = until; i < next.length; i++) timeline.push(next[i]);
+
+  // No cut is needed when both requests returned the same words.
+  if (
+    !joined &&
+    (earlier.length !== later.length || earlier.some((word, i) => !sameWord(word, later[i])))
+  )
+    return { start, end: previousEnd };
 }

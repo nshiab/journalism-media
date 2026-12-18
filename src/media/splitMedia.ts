@@ -11,7 +11,7 @@ import {
 import { basename, dirname, extname, join, parse, relative, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
-import formatTranscription from "./helpers/formatTranscription.ts";
+import formatTranscription, { timestamp } from "./helpers/formatTranscription.ts";
 import clipWindows from "./helpers/clipWindows.ts";
 import transcribe, { partialTranscript, type Transcript } from "./helpers/transcribe.ts";
 import {
@@ -83,6 +83,7 @@ const metadata = z.array(
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
     textContent: z.string().min(1).nullable(),
+    needsReview: z.boolean(),
     error: z.string().min(1).nullable(),
   }),
 );
@@ -105,12 +106,20 @@ function pageLabel(row: Rows[number]) {
     : `Pages ${row.pageStart}–${row.pageEnd}`;
 }
 
-function warnFailures(rows: Rows) {
+function warnResults(rows: Rows) {
   // One failed section can affect many clips. Report it once at its source time.
   const failures = new Set<string>();
+  const reviews: string[] = [];
   for (const row of rows) {
-    if (!row.error) continue;
+    if (!row.error && !row.needsReview) continue;
     const source = relative(process.cwd(), row.source);
+    if (row.needsReview && row.start !== null && row.end !== null) {
+      const file = relative(process.cwd(), join(dirname(row.path), "metadata.json"));
+      reviews.push(
+        `${source} — ${timestamp(row.start)}–${timestamp(Math.ceil(row.end))} — ${file} (index ${row.index})`,
+      );
+    }
+    if (!row.error) continue;
     const part =
       row.type === "pdf" || row.type === "image" ? relative(process.cwd(), row.path) : "";
     for (const error of row.error.split("\n")) {
@@ -121,6 +130,11 @@ function warnFailures(rows: Rows) {
     const count = failures.size;
     console.warn(
       `splitMedia completed with ${count} unresolved failure${count === 1 ? "" : "s"}.\n- ${[...failures].join("\n- ")}`,
+    );
+  }
+  if (reviews.length) {
+    console.warn(
+      `splitMedia found conflicting transcriptions. ${reviews.length} ${reviews.length === 1 ? "clip needs" : "clips need"} review.\n- ${reviews.join("\n- ")}\nCheck each clip against the recording. If satisfied, set "needsReview" to false for the listed index in metadata.json to clear its warning on future runs.`,
     );
   }
 }
@@ -195,6 +209,9 @@ async function* segments(
         end: clip.end,
         duration: clip.duration,
         textContent: clip.transcript,
+        needsReview: transcript?.reviews.some(
+          ({ start, end }) => start < clip.end && end > clip.start,
+        ),
         error:
           transcript?.failures
             .filter(({ start, end }) => start < clip.end && end > clip.start)
@@ -258,7 +275,7 @@ function validPart(row: Rows[number]) {
       words === null
     );
   }
-  if (start !== null || end !== null || duration !== null) return false;
+  if (row.needsReview || start !== null || end !== null || duration !== null) return false;
   if (row.error && (row.type === "text" || row.textContent !== null)) return false;
   if (row.type === "pdf")
     return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
@@ -402,6 +419,7 @@ async function writeSource(
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
       textContent: part.textContent ?? null,
+      needsReview: part.needsReview ?? false,
       error: part.error ?? null,
     });
   }
@@ -506,9 +524,17 @@ async function writeSource(
  * ending, then matching words near the middle. A period alone cannot
  * justify switching between conflicting readings. Without a shared pause
  * between sentences, the library keeps one version of a disputed passage.
- * This can omit words that appear in only one reading. With
- * diarization enabled, speaker labels restart in each section. Check
- * quotes and figures against the recording.
+ * This can omit words that appear in only one reading. With diarization
+ * enabled, speaker labels restart in each section. Check quotes and
+ * figures against the recording.
+ *
+ * If the requests disagree and the library cannot find a reliable cut,
+ * each clip overlapping the shared interval gets `needsReview: true`.
+ * A warning lists the clip times, metadata paths and row indices even
+ * with `verbose: false`. After checking a clip against the recording, set
+ * its `needsReview` to `false` in the listed `metadata.json`. Subsequent
+ * runs that reuse the folder warn only for clips still marked for review.
+ * A review flag alone never triggers a retry.
  *
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
@@ -644,7 +670,9 @@ async function writeSource(
  * count. `textContent` contains the trimmed segment for TXT and MD files, plain
  * speech for transcribed clips or extracted Markdown for images and PDF parts.
  * It is `null` when no text is available. `error` contains a message for
- * incomplete AI results and is `null` otherwise.
+ * incomplete AI results and is `null` otherwise. `needsReview` is a boolean
+ * indicating an unresolved transcription join. A value of `false` does
+ * not guarantee transcription accuracy.
  * @category Media
  */
 export default async function splitMedia(
@@ -861,6 +889,6 @@ export default async function splitMedia(
   if (config.metrics) {
     addSavedUsage(config.metrics, restoredUsage);
   }
-  warnFailures(results);
+  warnResults(results);
   return results;
 }

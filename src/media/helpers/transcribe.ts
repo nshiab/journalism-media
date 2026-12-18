@@ -34,6 +34,7 @@ export const partialTranscript = z
 
 export type Transcript = {
   units: z.output<typeof unit>[];
+  reviews: { start: number; end: number }[];
   failures: { section: number; start: number; end: number; error: string }[];
   partial?: z.output<typeof partialTranscript>;
   sections: number;
@@ -240,13 +241,17 @@ export default async function transcribe(
           }))
         : undefined;
     const timeline: Transcript["units"] = [];
+    const reviews: Transcript["reviews"] = [];
     for (const [i, part] of parts.entries()) {
       if (part.error) continue;
-      if (i && !parts[i - 1].error) joinWindow(timeline, part.units, part.start, parts[i - 1].end);
-      else for (const word of part.units) timeline.push(word);
+      if (i && !parts[i - 1].error) {
+        const review = joinWindow(timeline, part.units, part.start, parts[i - 1].end);
+        if (review) reviews.push(review);
+      } else for (const word of part.units) timeline.push(word);
     }
     transcripts.set(source, {
       units: timeline,
+      reviews,
       failures,
       partial,
       sections: parts.length,

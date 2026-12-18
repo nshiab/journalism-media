@@ -33,6 +33,7 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     pageEnd: null,
     words: 1,
     textContent: "Hello",
+    needsReview: false,
     error: null,
   });
   expect(await run()).toEqual(rows);
