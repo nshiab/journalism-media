@@ -231,8 +231,7 @@ function validPart(row: Rows[number]) {
 async function restore(file: MediaFile, directory: string, config: z.output<typeof settings>) {
   const outputs = new Set<string>();
   const recording = file.type === "audio" || file.type === "video";
-  const markdown = file.type === "text" ? undefined : textContentFile;
-  const generating = recording ? config.transcription : markdown && config.extraction;
+  const option = recording ? "transcription" : file.type === "text" ? undefined : "extraction";
   let partCount = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const name = entry.name;
@@ -241,27 +240,32 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       file.type === "image"
         ? name === basename(file.name)
         : Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
-    if (!part && name !== "metadata.json" && name !== "metrics.json" && name !== markdown) continue;
+    if (
+      !part &&
+      name !== "metadata.json" &&
+      name !== "metrics.json" &&
+      !(option && name === textContentFile)
+    )
+      continue;
     if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
     if (part) partCount++;
     outputs.add(name);
   }
   // Markdown may be handwritten. Never remove it as a stale part.
-  const hasMarkdown = markdown && outputs.delete(markdown);
+  const hasMarkdown = outputs.delete(textContentFile);
   const usage =
-    outputs.has("metrics.json") && (config.metrics || markdown)
+    outputs.has("metrics.json") && (config.metrics || option)
       ? mediaMetrics.parse(JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")))
       : undefined;
   // An image with no visible text still has an extraction file.
-  const usedAI = Boolean(markdown && usage && (usage.totalRequests || usage.totalCacheHits));
+  const usedAI = Boolean(option && usage && (usage.totalRequests || usage.totalCacheHits));
   function repair(missing: string, generated: boolean) {
-    if (generated && !generating) {
-      const option = recording ? "transcription" : "extraction";
+    if (option && generated && !config[option]) {
       throw new Error(`To repair ${file.name}, enable ${option} or use a fresh output directory.`);
     }
-    if (markdown && hasMarkdown && generating && !generated) {
+    if (option && hasMarkdown && config[option] && !generated) {
       throw new Error(
-        `Cannot overwrite ${join(directory, markdown)}. Use a fresh output directory.`,
+        `Cannot overwrite ${join(directory, textContentFile)}. Use a fresh output directory.`,
       );
     }
     return { outputs, missing };
@@ -287,12 +291,12 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
-  const generated = usedAI || (Boolean(markdown) && rows.some((row) => row.textContent !== null));
+  const generated = usedAI || (Boolean(option) && rows.some((row) => row.textContent !== null));
   for (const row of rows) {
     const name = partName(file, row.index);
     if (!outputs.has(name)) return repair(name, generated);
   }
-  if (markdown && generated && !hasMarkdown) return repair(markdown, true);
+  if (generated && !hasMarkdown) return repair(textContentFile, true);
   if (partCount !== rows.length) throw new Error(`Incomplete metadata for ${file.name}.`);
   return { rows, usage };
 }
@@ -372,7 +376,7 @@ async function writeSource(
  *
  * Each folder includes `metadata.json` with the returned rows and `metrics.json`
  * with the source's AI usage. Completed folders are reused by default.
- * Choose a new output folder when changing files or settings.
+ * Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
  *
  * MP4 and MP3 playback can extend beyond the requested times to include complete
  * frames or audio packets. Only the primary video and audio tracks are kept.

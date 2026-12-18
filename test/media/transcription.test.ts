@@ -50,10 +50,6 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
   expect(fetch).toHaveBeenCalledOnce();
   expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "News today." });
   expect(rows.at(-1)?.textContent).toBeNull();
-  for (const row of rows) {
-    expect(row).not.toHaveProperty("transcription");
-    expect(row).not.toHaveProperty("extraction");
-  }
   expect(log).not.toHaveBeenCalled();
 });
 

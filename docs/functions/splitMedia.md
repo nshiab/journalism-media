@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:500](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L500)
+Defined in: [splitMedia.ts:504](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L504)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -16,7 +16,7 @@ For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 
 Each folder includes `metadata.json` with the returned rows and `metrics.json`
 with the source's AI usage. Completed folders are reused by default.
-Choose a new output folder when changing files or settings.
+Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
 
 MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
