@@ -95,9 +95,31 @@ Set `retry: 0` to disable automatic retries within a run.
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
 
+## Search PDF passages
+
+Use `splitPdfPassages` on extracted rows, including saved results. It skips
+other media and makes no AI requests. Each passage points to the original
+PDF, part file and page range. For precise citations, keep the default of
+one page per part.
+
+```ts
+import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
+
+// Configure your extraction provider and model before running.
+const parts = await splitMedia("report.pdf", "parts", { extraction: true });
+const passages = splitPdfPassages(parts);
+console.table(passages.filter((passage) => passage.textContent));
+```
+
+Passages target 500 words without overlap and keep Markdown pipe tables
+intact. `index` identifies the PDF part and `passageIndex` starts at 1 within
+each part. Blank and failed parts each produce a row with null `textContent`.
+Check `error` for failures.
+
 ## Documentation
 
 - [splitMedia options and examples](https://nshiab.github.io/journalism-media/functions/splitMedia.html)
+- [splitPdfPassages examples](https://nshiab.github.io/journalism-media/functions/splitPdfPassages.html)
 - [llms.txt — Documentation index for AI agents](https://nshiab.github.io/journalism-media/llms.txt)
 - [llm.md — Complete Markdown reference](https://nshiab.github.io/journalism-media/llm.md),
   for AI assistants or offline reading

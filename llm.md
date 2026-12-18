@@ -95,9 +95,31 @@ Set `retry: 0` to disable automatic retries within a run.
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
 
+## Search PDF passages
+
+Use `splitPdfPassages` on extracted rows, including saved results. It skips
+other media and makes no AI requests. Each passage points to the original
+PDF, part file and page range. For precise citations, keep the default of
+one page per part.
+
+```ts
+import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
+
+// Configure your extraction provider and model before running.
+const parts = await splitMedia("report.pdf", "parts", { extraction: true });
+const passages = splitPdfPassages(parts);
+console.table(passages.filter((passage) => passage.textContent));
+```
+
+Passages target 500 words without overlap and keep Markdown pipe tables
+intact. `index` identifies the PDF part and `passageIndex` starts at 1 within
+each part. Blank and failed parts each produce a row with null `textContent`.
+Check `error` for failures.
+
 ## Documentation
 
 - [splitMedia options and examples](https://nshiab.github.io/journalism-media/functions/splitMedia.html)
+- [splitPdfPassages examples](https://nshiab.github.io/journalism-media/functions/splitPdfPassages.html)
 - [llms.txt — Documentation index for AI agents](https://nshiab.github.io/journalism-media/llms.txt)
 - [llm.md — Complete Markdown reference](https://nshiab.github.io/journalism-media/llm.md),
   for AI assistants or offline reading
@@ -443,4 +465,55 @@ const pages = await splitMedia("report.pdf", "parts", {
   extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
 });
 console.table(pages.filter((page) => page.error));
+```
+
+***
+
+### splitPdfPassages()
+
+> **splitPdfPassages**(`rows`): `object`[]
+
+Defined in: [splitPdfPassages.ts:36](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitPdfPassages.ts#L36)
+
+Splits extracted PDF Markdown into passages for search or embeddings.
+This works locally on rows in memory, including saved extractions. It makes
+no AI requests and leaves the PDFs, metadata and metrics unchanged.
+
+Each part starts a new passage sequence. Cuts target 500 words, preferring
+a blank line within 100 words, then a sentence ending, then the word target.
+The last 600 words or fewer stay together. Markdown pipe tables with a
+header and separator row stay intact, even when longer than 600 words.
+
+All passages retain the part's full page range. Use the default one page
+per part in `splitMedia` when you need exact page references.
+
+#### Parameters
+
+##### rows
+
+readonly `object`[]
+
+Rows from `splitMedia` or saved `metadata.json`, in reading order.
+Non-PDF rows are ignored.
+
+#### Returns
+
+`object`[]
+
+Each PDF passage retains the original `source`, part `path`, `index`,
+`pageStart` and `pageEnd`. The one-based `passageIndex` restarts for each part.
+Joining the passages' `textContent` with an empty string restores the part's
+Markdown. `words` counts non-whitespace runs. A part without text yields one
+row with null `textContent` and `words`. Check `error` to distinguish failures
+from blank pages or parts processed without extraction.
+
+#### Example
+
+```ts
+import { splitMedia, splitPdfPassages } from "@nshiab/journalism-media";
+
+// Configure your extraction provider and model before running.
+const parts = await splitMedia("report.pdf", "parts", { extraction: true });
+const passages = splitPdfPassages(parts);
+console.table(passages.filter((passage) => passage.textContent));
 ```
