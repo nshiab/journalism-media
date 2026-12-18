@@ -80,13 +80,30 @@ test("reuses a short MP3 and includes decoder pre-roll in long recording offsets
   }
   expect(parts).toHaveLength(2);
   expect(parts[0].start).toBe(0);
-  expect(parts[0].end).toBeCloseTo(duration / 2 + 2.5);
-  expect(parts[1].start).toBeLessThan(duration / 2 - 2.5);
+  expect(parts[0].end).toBeCloseTo(duration / 2 + 15);
+  expect(parts[1].start).toBeLessThan(duration / 2 - 15);
   expect(parts[1].end).toBe(duration);
 });
 
-test("keeps a 15-minute WAV intact and balances longer audio with a five-second overlap", async () => {
-  for (const seconds of [900, 901]) {
+test("keeps a 15-minute WAV intact and adds 15 seconds on each side of every longer recording boundary", async () => {
+  for (const { seconds, expected } of [
+    { seconds: 900, expected: [[0, 900]] },
+    {
+      seconds: 901,
+      expected: [
+        [0, 465.5],
+        [435.5, 901],
+      ],
+    },
+    {
+      seconds: 1800,
+      expected: [
+        [0, 615],
+        [585, 1215],
+        [1185, 1800],
+      ],
+    },
+  ]) {
     const data = Buffer.alloc(44 + seconds * 8000);
     data.write("RIFF");
     data.writeUInt32LE(data.length - 8, 4);
@@ -110,14 +127,7 @@ test("keeps a 15-minute WAV intact and balances longer audio with a five-second 
       expect(await part.computeDuration()).toBe(end - start);
       windows.push([start, end]);
     }
-    expect(windows).toEqual(
-      seconds === 900
-        ? [[0, 900]]
-        : [
-            [0, 453],
-            [448, 901],
-          ],
-    );
+    expect(windows).toEqual(expected);
     expect(existsSync(source)).toBe(true);
   }
 });

@@ -5,7 +5,7 @@ import type { MediaFile } from "./mediaFiles.ts";
 import { z } from "zod";
 import retry from "./retry.ts";
 import { mediaMetrics, recordUsage, type Metrics, type transcriptionOptions } from "./mediaAI.ts";
-import { trimSharedPhrase } from "./segmentText.ts";
+import joinWindow from "./joinWindow.ts";
 import transcriptionAudio from "./transcriptionAudio.ts";
 
 type Options = z.output<typeof transcriptionOptions>;
@@ -40,58 +40,6 @@ export type Transcript = {
   diarization: boolean;
   metrics: Metrics;
 };
-
-// Prefer a shared word or segment near the middle of the overlap. Timestamps can
-// differ slightly between requests. When text differs, divide by time instead.
-function joinWindow(
-  timeline: Transcript["units"],
-  next: Transcript["units"],
-  start: number,
-  previousEnd: number,
-) {
-  const last = timeline.at(-1);
-  const first = next[0];
-  if (last?.segment && first?.segment && last.end > start && first.start < previousEnd) {
-    const remaining = trimSharedPhrase(last, first);
-    if (remaining !== undefined) {
-      if (remaining) {
-        first.text = remaining;
-        first.start = Math.min(first.end, last.end);
-      } else next.shift();
-      for (const unit of next) timeline.push(unit);
-      return;
-    }
-  }
-
-  const middle = (start + previousEnd) / 2;
-  const center = (unit: TimedText) => (unit.start + unit.end) / 2;
-  let split = timeline.length;
-  while (split && center(timeline[split - 1]) >= middle) split--;
-  let resume = 0;
-  while (resume < next.length && center(next[resume]) < middle) resume++;
-  const normalize = (text: string) =>
-    text
-      .trim()
-      .toLowerCase()
-      .replace(/\p{P}+/gu, "");
-  let distance = Infinity;
-  for (let i = timeline.length - 1; i >= 0 && timeline[i].end >= start; i--) {
-    const left = timeline[i];
-    for (let j = 0; j < next.length && next[j].start <= previousEnd; j++) {
-      const right = next[j];
-      const delta = Math.abs(center(left) - center(right));
-      if (delta > 0.5 || normalize(left.text) !== normalize(right.text)) continue;
-      const score = Math.abs(center(left) - middle) + delta;
-      if (score < distance) {
-        distance = score;
-        split = i + 1;
-        resume = j + 1;
-      }
-    }
-  }
-  timeline.length = split;
-  for (let i = resume; i < next.length; i++) timeline.push(next[i]);
-}
 
 type Section = {
   index: number;
@@ -282,13 +230,13 @@ export default async function transcribe(
     const failures = parts.flatMap(({ index, start, end, error }) =>
       error ? [{ section: index, start, end, error }] : [],
     );
-    // joinWindow edits overlapping units in place. Keep originals for a later repair.
+    // Keep the original section data for a later repair.
     const partial =
       failures.length && failures.length < parts.length
         ? parts.map(({ start, end, units, error }) => ({
             start,
             end,
-            units: error ? null : structuredClone(units),
+            units: error ? null : units,
           }))
         : undefined;
     const timeline: Transcript["units"] = [];

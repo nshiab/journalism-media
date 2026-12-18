@@ -35,8 +35,10 @@ or extracted Markdown. It is `null` when no text is available.
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
 at 72 seconds, the next clip starts there. On recordings longer than 15
-minutes, adjacent transcription requests share five seconds of audio to
-help match words. The final clips remain consecutive.
+minutes, temporary transcription requests extend 15 seconds on each side
+of a section boundary. At 10:00, both requests include 9:45 through 10:15.
+The library matches words across those 30 seconds before creating
+consecutive clips.
 
 PDF parts use consecutive page ranges, and TXT and Markdown parts target
 500 words without repeating passages.

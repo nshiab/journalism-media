@@ -39,8 +39,10 @@ or extracted Markdown. It is `null` when no text is available.
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
 at 72 seconds, the next clip starts there. On recordings longer than 15
-minutes, adjacent transcription requests share five seconds of audio to
-help match words. The final clips remain consecutive.
+minutes, temporary transcription requests extend 15 seconds on each side
+of a section boundary. At 10:00, both requests include 9:45 through 10:15.
+The library matches words across those 30 seconds before creating
+consecutive clips.
 
 PDF parts use consecutive page ranges, and TXT and Markdown parts target
 500 words without repeating passages.
@@ -97,7 +99,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:642](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L642)
+Defined in: [splitMedia.ts:644](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L644)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -129,9 +131,11 @@ Each transcribed recording gets one `textContent.md` with timestamps
 from the original recording.
 
 For audio longer than 15 minutes, the library sends roughly ten-minute
-sections to the transcription provider. Neighboring requests share five
-seconds of audio to help align words at the boundary. The library merges
-the transcripts before creating consecutive clips. With diarization enabled,
+sections to the transcription provider. Each internal boundary gets 15
+seconds of padding on each side. The library uses timestamps and text to
+match words across the 30 shared seconds before creating consecutive clips.
+It keeps unmatched words and chooses one reading for conflicting words
+aligned to the same audio. With diarization enabled,
 speaker labels restart in each section. Check quotes and speaker identities
 against the recording.
 

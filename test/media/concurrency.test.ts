@@ -144,10 +144,10 @@ test("retries within the pool and reuses completed sections when repairing a fai
   expect(attempts[2]).toBe(second);
   expect(existsSync(dirname(second))).toBe(false);
   expect(failed[0]).toMatchObject({ textContent: "Opening.", error: null });
-  expect(failed[3].error).toMatch(/Section 2.*597.5–1200s.*2 attempts/);
+  expect(failed[3].error).toMatch(/Section 2.*585–1200s.*2 attempts/);
   expect(failed.at(-1)?.error).toBeNull();
   expect(warn).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/a.wav.*Section 2.*597.5–1200s/));
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/a.wav.*Section 2.*585–1200s/));
   const directory = "recovery/a.wav";
   const markdown = directory + "/textContent.md";
   expect(await readFile(markdown, "utf8")).toContain("Transcription failed for Section 2");
@@ -177,8 +177,8 @@ test("retries within the pool and reuses completed sections when repairing a fai
   });
   expect(recovered.every((row) => row.error === null)).toBe(true);
   expect(recovered[0].textContent).toBe("Opening.");
-  expect(recovered[1]).toMatchObject({ end: 608.5, textContent: "Later." });
-  expect(recovered[2]).toMatchObject({ start: 608.5, textContent: null });
+  expect(recovered[1]).toMatchObject({ end: 596, textContent: "Later." });
+  expect(recovered[2]).toMatchObject({ start: 596, textContent: null });
   expect(await readFile(markdown, "utf8")).not.toContain("Transcription failed");
   expect(await readdir(directory)).not.toContain("partial-transcript.json");
   expect(warn).toHaveBeenCalledOnce();

@@ -102,11 +102,11 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
             { text: "Shared.", start: 599.9, end: 600.3 },
           ]
         : [
-            { text: "shared", start: 2.2, end: 2.6 },
-            { text: "Closing.", start: 595, end: 596 },
+            { text: "shared", start: 14.7, end: 15.1 },
+            { text: "Closing.", start: 607.5, end: 608.5 },
           ];
     const text = segments.map((s) => s.text).join(" ");
-    return Response.json({ task: "transcribe", duration: 602.5, text, segments });
+    return Response.json({ task: "transcribe", duration: 615, text, segments });
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -115,12 +115,12 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   const rows = await splitMedia("long.wav", "audio", options);
   const details = {
     model: "test-model",
-    durationSeconds: 602.5,
+    durationSeconds: 615,
     durationMs: numericValue,
     segmentCount: 2,
   };
   expect(log).toHaveBeenCalledWith(
-    "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 5s overlap.",
+    "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 15s of audio on each side of every boundary (30s overlap).",
   );
   expect(log).toHaveBeenCalledWith("long.wav — Section 2 of 2 — Transcribed", {
     ...details,
@@ -131,7 +131,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(log).toHaveBeenCalledWith("Transcription complete. 3 Ollama requests, 0 cache hits.");
   expect(warn).not.toHaveBeenCalled();
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing/);
-  expect(lengths).toEqual([602.5, 602.5, 602.5]);
+  expect(lengths).toEqual([615, 615, 615]);
   expect(metrics).toEqual({
     totalRequests: 3,
     totalCacheHits: 0,
@@ -483,10 +483,12 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
         words: [{ word: text, startOffset: `${start}s`, endOffset: `${start + 1}s` }],
       },
     });
+    // After the first request, fifteen seconds of context precede the ten-minute mark.
+    const start = requested.length === 1 ? 3 : 15.5;
     const parts = [
-      turn("When?", 3, requested.length === 1 ? "spk:0" : "spk:1"),
-      turn("Yesterday.", 5, requested.length === 1 ? "spk:1" : "spk:0"),
-      turn("Thanks.", 7),
+      turn("When?", start, requested.length === 1 ? "spk:0" : "spk:1"),
+      turn("Yesterday.", start + 2, requested.length === 1 ? "spk:1" : "spk:0"),
+      turn("Thanks.", start + 4),
     ];
     return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
   });
@@ -531,17 +533,52 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
   expect(plain).toContain("[00:50:00]");
 });
 
+test("recovered Gemini words stay in order in the clips and saved transcript", async () => {
+  await longRecording(1200);
+  const word = (word: string, start: number) => ({
+    word,
+    startOffset: `${start}s`,
+    endOffset: `${start + 1}s`,
+  });
+  // The second request starts at 9:45. Each request misses a different word.
+  const sections = [
+    [word("We", 580), word("approved", 600), word("this", 605)],
+    [word("never", 9), word("approved", 15), word("deal.", 35)],
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const words = sections.shift();
+    const text = words?.map((item) => item.word).join(" ");
+    const parts = [{ audioTranscription: { text, words, speakerLabel: "spk:0" } }];
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  const rows = await splitMedia("long.wav", "merged", {
+    transcription: {
+      provider: "gemini",
+      model: "test",
+      apiKey: "test",
+      vertex: false,
+      cache: false,
+    },
+  });
+  const expected = "We never approved this deal.";
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
+  const txt = await readFile("merged/long.wav/textContent.md", "utf8");
+  const speech = Array.from(txt.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]);
+  expect(speech.join(" ")).toBe(expected);
+  expect(txt).toContain("**[00:10:00] Section 1 Speaker 1**\n\napproved");
+});
+
 test("keeps both sides of a shared phrase across long Ollama segments", async () => {
   await longRecording(1200);
   const windows = [
     { text: "Today we heard details. One two three four", start: 590, end: 602.5 },
-    { text: "ONE, two three four—then more news.", start: 0, end: 12.5 },
+    { text: "ONE, two three four—then more news.", start: 12.5, end: 25 },
   ];
   vi.stubGlobal("fetch", async () => {
     const segment = windows.shift();
     return Response.json({
       task: "transcribe",
-      duration: 602.5,
+      duration: 615,
       text: segment?.text,
       segments: [segment],
     });
@@ -595,9 +632,9 @@ test("an empty Ollama section leaves other sections available for repair", async
     const text = replies.shift();
     return Response.json({
       task: "transcribe",
-      duration: fetch.mock.calls.length % 2 === 0 ? 605 : 602.5,
+      duration: fetch.mock.calls.length % 2 === 0 ? 630 : 615,
       text,
-      segments: text ? [{ text, start: 15, end: 16 }] : [],
+      segments: text ? [{ text, start: 27.5, end: 28.5 }] : [],
     });
   });
   vi.stubGlobal("fetch", fetch);
@@ -612,7 +649,8 @@ test("an empty Ollama section leaves other sections available for repair", async
   // The clip spans the missing section and the first sentence of the next one.
   expect(rows[3]).toMatchObject({ end: 1213.5, textContent: "Closing." });
   expect(rows[3].error).toMatch(/Section 2/);
-  expect(rows[4].error).toBeNull();
+  // The failed request includes context through 1215 seconds.
+  expect(rows[4].error).toMatch(/Section 2/);
   expect(rows[5].error).toBeNull();
   expect(warn).toHaveBeenCalledOnce();
   // Simulate an interrupted publish. Preserve the saved sections without metadata.

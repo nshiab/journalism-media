@@ -496,9 +496,11 @@ async function writeSource(
  * from the original recording.
  *
  * For audio longer than 15 minutes, the library sends roughly ten-minute
- * sections to the transcription provider. Neighboring requests share five
- * seconds of audio to help align words at the boundary. The library merges
- * the transcripts before creating consecutive clips. With diarization enabled,
+ * sections to the transcription provider. Each internal boundary gets 15
+ * seconds of padding on each side. The library uses timestamps and text to
+ * match words across the 30 shared seconds before creating consecutive clips.
+ * It keeps unmatched words and chooses one reading for conflicting words
+ * aligned to the same audio. With diarization enabled,
  * speaker labels restart in each section. Check quotes and speaker identities
  * against the recording.
  *
