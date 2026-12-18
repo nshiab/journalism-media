@@ -4,7 +4,8 @@
 
 # The Journalism Library (Media functions)
 
-Split video, audio, PDFs and text into smaller files for journalism projects.
+Split video, audio, PDFs and text for journalism projects. Extract text and
+tables from images and PDF pages.
 Part of the [journalism library](https://github.com/nshiab/journalism).
 
 The library is maintained by [Nael Shiab](https://naelshiab.com/), computational
@@ -35,8 +36,8 @@ console.table(parts);
 Each source gets its own folder. Completed folders are reused by default,
 so choose a new output folder when changing inputs or settings.
 
-Splitting runs locally. For optional transcription with Gemini or Ollama,
-also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
+Splitting runs locally. For optional transcription or text extraction with
+Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).
 
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
@@ -59,31 +60,35 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:419](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L419)
+Defined in: [splitMedia.ts:500](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L500)
 
-Splits local video, audio, PDFs and text into numbered files and returns one row per part.
+Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 `parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
 
 Each folder includes `metadata.json` with the returned rows and `metrics.json`
-with the source's transcription totals. Completed folders are reused by default.
+with the source's AI usage. Completed folders are reused by default.
 Choose a new output folder when changing files or settings.
 
 MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
 
-To transcribe recordings, install `@nshiab/journalism-ai` and set
-`AI_TRANSCRIPTION_MODEL` or pass `transcription.model`. Gemini receives audio
-from MP4, MP3 or WAV files. Ollama accepts WAV files only.
+For transcription or extraction, install `@nshiab/journalism-ai`.
+To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
+`transcription.model`. Only the audio track is sent for MP4 files.
 
 Transcription adjusts cuts to favor sentence endings, pauses, then word or
 segment endings. Overlapping clips can share text. When a cut falls inside
 an Ollama segment, clip text assumes the words are evenly spaced.
-Each transcribed recording gets one `transcription.txt` with timestamps
+Each transcribed recording gets one `transcription.md` with timestamps
 from the original recording.
 Audio over 15 minutes is transcribed in roughly ten-minute sections with
 five seconds of overlap. With diarization enabled, speaker labels restart
 in each section. Check quotes and speaker identities against the recording.
+
+Extraction sends each image or PDF part to a model to read visible text
+and tables as Markdown. Each source gets one `extraction.md` with page
+headings for PDFs. Check quotations and figures against the original.
 
 #### Parameters
 
@@ -92,7 +97,8 @@ in each section. Check quotes and speaker identities against the recording.
 `string` \| `string`[]
 
 File, folder, glob or array of paths. Folders are searched
-recursively. Folders and globs select MP4, MP3, WAV, PDF, UTF-8 TXT and MD files.
+recursively. Supports MP4, MP3, WAV, PDF, JPEG, PNG, WebP, UTF-8 TXT and MD.
+Images are copied unchanged with their original filename.
 
 ##### output
 
@@ -126,6 +132,20 @@ Target clip length. Defaults to 30 seconds.
 
 Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
 
+###### extraction?
+
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+
+Off by default. Set to `true` to use environment
+settings, or pass an object with these options.
+- `provider` defaults to `AI_EXTRACTION_PROVIDER`, then `AI_PROVIDER`, then
+  `"gemini"`.
+- `model` defaults to `AI_EXTRACTION_MODEL`.
+- Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
+  `credentials` settings as transcription.
+- `concurrency` limits simultaneous requests for images or PDF parts (default 1).
+- `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI cache.
+
 ###### metrics?
 
 \{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalUncachedCost?`: `number`; \}
@@ -157,7 +177,7 @@ Sum of original request durations in milliseconds, including cached responses. C
 
 `number`
 
-Failed transcription sections.
+Failed transcription or extraction requests.
 
 ###### metrics.totalInputTokens?
 
@@ -187,7 +207,7 @@ Estimated cost in USD of successful fresh requests only.
 
 \{ `pages?`: `number`; \}
 
-Split PDFs by page.
+Set `pages` to the number of pages per part (default 1).
 
 ###### pdf.pages?
 
@@ -200,10 +220,11 @@ Pages per part. Defaults to 1.
 `boolean`
 
 Defaults to `true`. Restore saved rows with their
-original settings. Missing metadata, numbered parts or a transcript for
-saved speech cause that source to be reprocessed, which can incur charges.
-Invalid metadata throws. Set to `false` to reject existing source folders
-before transcription or splitting.
+original settings. Missing metadata, parts or generated Markdown cause
+that source to be reprocessed, which can incur charges.
+To repair AI-generated output, enable the original transcription or extraction
+option. Invalid metadata throws. Set to `false` to reject existing source folders
+before splitting or making AI requests.
 
 ###### text?
 
@@ -238,7 +259,7 @@ settings, or pass an object with these options.
 `boolean`
 
 Log progress, request details and part counts without
-transcript text or credentials. Defaults to `false`.
+generated text or credentials. Defaults to `false`.
 
 ###### video?
 
@@ -271,8 +292,8 @@ Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds 
 Rows sorted by source path, then part number. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
 and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count. Rows created with transcription enabled include plain text in
-`transcription`. Inapplicable values are `null`.
+count. Every row includes `transcription` for plain speech text and
+`extraction` for Markdown from images or PDF parts. Missing values are `null`.
 
 #### Examples
 
@@ -309,4 +330,14 @@ const clips = await splitMedia("interview.wav", "clips", {
   transcription: { provider: "ollama" },
 });
 console.log(clips[0]?.transcription);
+```
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+// Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
+const pages = await splitMedia("report.pdf", "parts", {
+  extraction: { provider: "gemini", vertex: true, concurrency: 3 },
+});
+console.log(pages[0]?.extraction);
 ```

@@ -2,45 +2,11 @@ import { mkdtempDisposable, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaFile } from "./mediaFiles.ts";
-import { z } from "zod";
+import type { z } from "zod";
+import { mediaMetrics, recordUsage, type Metrics, type transcriptionOptions } from "./mediaAI.ts";
 import { trimSharedPhrase } from "./segmentText.ts";
 import transcriptionAudio from "./transcriptionAudio.ts";
 
-const providerName = z.enum(["gemini", "ollama"]);
-
-export const transcriptionOptions = z.strictObject({
-  provider: providerName.optional(),
-  model: z.string().min(1).optional(),
-  diarization: z.boolean().optional(),
-  concurrency: z.int().positive().optional(),
-  cache: z.boolean().optional(),
-  apiKey: z.string().optional(),
-  vertex: z.boolean().optional(),
-  credentials: z
-    .union([z.string(), z.strictObject({ email: z.string(), privateKey: z.string() })])
-    .optional(),
-  project: z.string().optional(),
-  location: z.string().optional(),
-  ollama: z
-    .strictObject({ host: z.string(), headers: z.record(z.string(), z.string()).optional() })
-    .optional(),
-});
-
-const counter = z.int().nonnegative().default(0);
-const amount = z.number().nonnegative().default(0);
-
-export const transcriptionMetrics = z.object({
-  totalRequests: counter,
-  totalCacheHits: counter,
-  totalErrors: counter,
-  totalInputTokens: counter,
-  totalOutputTokens: counter,
-  totalCost: amount,
-  totalUncachedCost: amount,
-  totalDurationMs: amount,
-});
-
-type Metrics = z.output<typeof transcriptionMetrics>;
 type Options = z.output<typeof transcriptionOptions>;
 export type TimedText = { start: number; end: number; text: string; segment?: boolean };
 export type Transcript = {
@@ -49,32 +15,6 @@ export type Transcript = {
   diarization: boolean;
   metrics: Metrics;
 };
-
-export function transcriptionProvider(options: Options) {
-  const gemini = [
-    options.apiKey,
-    options.vertex,
-    options.credentials,
-    options.project,
-    options.location,
-  ].some((value) => value !== undefined);
-  const provider =
-    options.provider ??
-    (options.ollama
-      ? "ollama"
-      : gemini
-        ? "gemini"
-        : providerName.parse(
-            process.env.AI_TRANSCRIPTION_PROVIDER ?? process.env.AI_PROVIDER ?? "gemini",
-          ));
-  if ((gemini && provider === "ollama") || (options.ollama && provider === "gemini")) {
-    throw new Error("Use transcription settings for only one provider.");
-  }
-  if (provider === "ollama" && options.diarization) {
-    throw new Error("Speaker diarization is only available with Gemini.");
-  }
-  return provider;
-}
 
 // Prefer a shared word or segment near the middle of the overlap. Timestamps can
 // differ slightly between requests. When text differs, divide by time instead.
@@ -178,19 +118,7 @@ export default async function transcribe(
           );
         }
       }
-      // Each source keeps independent totals even when requests finish out of order.
-      for (const totals of [usage, metrics]) {
-        if (!totals) continue;
-        if (result.fromCache) totals.totalCacheHits++;
-        totals.totalDurationMs += result.durationMs;
-        if ("words" in result) {
-          const cost = result.estimatedCost ?? 0;
-          totals.totalInputTokens += result.promptTokenCount ?? 0;
-          totals.totalOutputTokens += result.outputTokenCount ?? 0;
-          totals.totalCost += cost;
-          if (!result.fromCache) totals.totalUncachedCost += cost;
-        }
-      }
+      recordUsage(result, usage, metrics);
       const units = "segments" in result ? result.segments : result.words;
       section.units = units
         .map((unit) => ({
@@ -241,7 +169,7 @@ export default async function transcribe(
         throw new Error(`Missing video track in ${source}.`);
       }
       const parts: Section[] = [];
-      const usage = transcriptionMetrics.parse({});
+      const usage = mediaMetrics.parse({});
       sections.set(source, { parts, usage });
       if (type === "video" && !(await input.getPrimaryAudioTrack())) {
         if (verbose) console.log(`${file.name} — No audio track, skipping transcription`);

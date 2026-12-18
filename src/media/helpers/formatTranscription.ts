@@ -11,11 +11,11 @@ export default function formatTranscription({ units, sections, diarization }: Tr
   let i = 0;
   for (let section = 1; section <= sections; section++) {
     if (sections > 1) {
-      const heading = `--- Section ${section} of ${sections} ---`;
+      const heading = `# Section ${section} of ${sections}`;
       blocks.push(
         diarization
           ? heading +
-              "\nSpeaker labels apply only to this section. The same label may refer to a different person in another section."
+              "\n\nSpeaker labels apply only to this section. The same label may refer to a different person in another section."
           : heading,
       );
     }
@@ -42,7 +42,7 @@ export default function formatTranscription({ units, sections, diarization }: Tr
         words.push(next.text.trim());
         i++;
       }
-      blocks.push(`[${timestamp(first.start)}]${label}\n${words.join(" ")}`);
+      blocks.push(`**[${timestamp(first.start)}]${label}**\n\n${words.join(" ")}`);
     }
   }
   return blocks.join("\n\n") + "\n";

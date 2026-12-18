@@ -98,7 +98,7 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     totalUncachedCost: 0.75,
     totalDurationMs: 30,
   });
-  const txt = await readFile("out/a.wav/transcription.txt", "utf8");
+  const txt = await readFile("out/a.wav/transcription.md", "utf8");
   expect(txt.match(/Speaker labels apply only to this section/g)).toHaveLength(2);
   for (const [path] of provider.mock.calls.slice(0, 3)) {
     expect(existsSync(dirname(path))).toBe(false);

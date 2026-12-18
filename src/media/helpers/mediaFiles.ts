@@ -28,6 +28,11 @@ function mediaType(path: string) {
     case ".mp3":
     case ".wav":
       return "audio";
+    case ".png":
+    case ".jpg":
+    case ".jpeg":
+    case ".webp":
+      return "image";
     case ".pdf":
       return "pdf";
     case ".md":
@@ -36,7 +41,11 @@ function mediaType(path: string) {
   }
 }
 
-export type MediaFile = { source: string; name: string; type: "audio" | "video" | "pdf" | "text" };
+export type MediaFile = {
+  source: string;
+  name: string;
+  type: "audio" | "video" | "pdf" | "text" | "image";
+};
 
 export default async function mediaFiles(source: string | string[], output: string) {
   if (!output.trim()) throw new Error("Provide an output directory.");

@@ -1,4 +1,5 @@
 import {
+  copyFile,
   mkdir,
   mkdtempDisposable,
   readdir,
@@ -7,17 +8,19 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, extname, join, parse, sep } from "node:path";
+import { basename, dirname, extname, join, parse, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
 import formatTranscription from "./helpers/formatTranscription.ts";
 import clipWindows from "./helpers/clipWindows.ts";
-import transcribe, {
-  transcriptionMetrics,
+import transcribe, { type Transcript } from "./helpers/transcribe.ts";
+import {
+  extractionOptions,
+  mediaMetrics,
+  mediaProvider,
   transcriptionOptions,
-  transcriptionProvider,
-  type Transcript,
-} from "./helpers/transcribe.ts";
+} from "./helpers/mediaAI.ts";
+import createExtractor, { type Extractor, mapLimited } from "./helpers/extract.ts";
 import splitText from "./helpers/splitText.ts";
 
 const timing = z
@@ -52,9 +55,17 @@ const settings = z.strictObject({
     .transform((value) => {
       if (!value) return undefined;
       const options = value === true ? {} : value;
-      return { ...options, provider: transcriptionProvider(options) };
+      return { ...options, provider: mediaProvider(options, "transcription") };
     }),
-  metrics: transcriptionMetrics.optional(),
+  extraction: z
+    .union([z.boolean(), extractionOptions])
+    .default(false)
+    .transform((value) => {
+      if (!value) return undefined;
+      const options = value === true ? {} : value;
+      return { ...options, provider: mediaProvider(options, "extraction") };
+    }),
+  metrics: mediaMetrics.optional(),
   verbose: z.boolean().default(false),
   skip: z.boolean().default(true),
 });
@@ -63,7 +74,7 @@ const metadata = z.array(
   z.strictObject({
     source: z.string(),
     path: z.string(),
-    type: z.enum(["audio", "video", "text", "pdf"]),
+    type: z.enum(["audio", "video", "text", "pdf", "image"]),
     index: z.int().positive(),
     start: z.number().nonnegative().nullable(),
     end: z.number().positive().nullable(),
@@ -71,7 +82,8 @@ const metadata = z.array(
     pageStart: z.int().positive().nullable(),
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
-    transcription: z.string().nullable().optional(),
+    transcription: z.string().nullable(),
+    extraction: z.string().nullable(),
   }),
 );
 
@@ -82,6 +94,10 @@ async function* segments(
   options: z.output<typeof settings>,
   transcript?: Transcript,
 ) {
+  if (type === "image") {
+    yield { write: (path: string) => copyFile(source, path) };
+    return;
+  }
   if (type === "text") {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       await readFile(source),
@@ -102,7 +118,8 @@ async function* segments(
         pageStart,
         pageEnd,
         async write(path: string) {
-          const part = await PDFDocument.create();
+          // Keep identical parts byte-stable so repairs can use the model cache.
+          const part = await PDFDocument.create({ updateMetadata: false });
           const indices = Array.from(
             { length: pageEnd - pageStart + 1 },
             (_, i) => pageStart - 1 + i,
@@ -166,6 +183,7 @@ async function* segments(
 }
 
 function partName(file: MediaFile, index: number) {
+  if (file.type === "image") return basename(file.name);
   const { name, ext } = parse(file.name);
   return `${name}-${String(index).padStart(3, "0")}${ext}`;
 }
@@ -177,13 +195,15 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
     directory = join(directory, component);
     const entry = await fileInfo(directory);
     if (entry && !entry.isDirectory()) throw new Error(`Unsafe output directory: ${directory}`);
-    if (!entry && createParents && directory !== join(root, file.name)) await mkdir(directory);
+    if (!entry && createParents && directory !== join(root, file.name))
+      await mkdir(directory, { recursive: true });
   }
   return directory;
 }
 
 function validPart(row: Rows[number]) {
   const { start, end, duration, pageStart, pageEnd, words } = row;
+  if (row.type !== "pdf" && row.type !== "image" && row.extraction != null) return false;
   if (row.type === "audio" || row.type === "video") {
     return (
       start !== null &&
@@ -198,48 +218,61 @@ function validPart(row: Rows[number]) {
     return false;
   if (row.type === "pdf")
     return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
-  return pageStart === null && pageEnd === null && words !== null;
+  return (
+    pageStart === null &&
+    pageEnd === null &&
+    (row.type === "image" ? words === null : words !== null)
+  );
 }
 
-async function restore(file: MediaFile, directory: string, transcribing: boolean) {
+async function restore(file: MediaFile, directory: string, config: z.output<typeof settings>) {
   const outputs = new Set<string>();
   const recording = file.type === "audio" || file.type === "video";
+  const document = file.type === "image" || file.type === "pdf";
+  const markdown = recording ? "transcription.md" : document ? "extraction.md" : undefined;
+  const generating = recording ? config.transcription : document && config.extraction;
+  let partCount = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const name = entry.name;
     const index = Number(parse(name).name.match(/-(\d+)$/)?.[1]);
-    const numbered = Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
-    if (
-      !numbered &&
-      name !== "metadata.json" &&
-      name !== "metrics.json" &&
-      !(recording && name === "transcription.txt")
-    )
-      continue;
+    const part =
+      file.type === "image"
+        ? name === basename(file.name)
+        : Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
+    if (!part && name !== "metadata.json" && name !== "metrics.json" && name !== markdown) continue;
     if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
+    if (part) partCount++;
     outputs.add(name);
   }
-  // A transcript may be handwritten. Never remove it as a stale part.
-  const hasTranscript = outputs.delete("transcription.txt");
-  function repair(missing: string, generatedTranscript: boolean) {
-    if (hasTranscript && transcribing && !generatedTranscript) {
+  // Markdown may be handwritten. Never remove it as a stale part.
+  const hasMarkdown = markdown && outputs.delete(markdown);
+  const usage =
+    outputs.has("metrics.json") && (config.metrics || markdown)
+      ? mediaMetrics.parse(JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")))
+      : undefined;
+  // An image with no visible text still has an extraction file.
+  const usedAI = Boolean(usage && (usage.totalRequests || usage.totalCacheHits));
+  function repair(missing: string, generated: boolean) {
+    if (generated && !generating) {
+      const option = recording ? "transcription" : "extraction";
+      throw new Error(`To repair ${file.name}, enable ${option} or use a fresh output directory.`);
+    }
+    if (markdown && hasMarkdown && generating && !generated) {
       throw new Error(
-        `Cannot overwrite ${join(directory, "transcription.txt")}. Use a fresh output directory.`,
+        `Cannot overwrite ${join(directory, markdown)}. Use a fresh output directory.`,
       );
     }
     return { outputs, missing };
   }
   if (!outputs.has("metadata.json")) {
-    // Without metadata, saved request or cache usage can identify a prior transcription.
-    if (hasTranscript && transcribing && outputs.has("metrics.json")) {
-      const usage = transcriptionMetrics.parse(
-        JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
-      );
-      return repair("metadata.json", usage.totalRequests > 0 || usage.totalCacheHits > 0);
-    }
-    return repair("metadata.json", false);
+    if (partCount && !outputs.has("metrics.json"))
+      throw new Error(`Cannot overwrite files in ${directory} without metadata or metrics.`);
+    return repair("metadata.json", usedAI);
   }
   const rows = metadata.parse(JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")));
   if (recording && !rows.length) throw new Error(`Empty recording metadata for ${file.name}.`);
+  if ((file.type === "image" && rows.length !== 1) || (file.type === "pdf" && !rows.length))
+    throw new Error(`Invalid document metadata for ${file.name}.`);
   for (const [i, row] of rows.entries()) {
     const expected = join(directory, partName(file, i + 1));
     if (
@@ -247,17 +280,21 @@ async function restore(file: MediaFile, directory: string, transcribing: boolean
       row.path !== expected ||
       row.index !== i + 1 ||
       row.type !== file.type ||
+      (file.type === "pdf" && row.pageStart !== (rows[i - 1]?.pageEnd ?? 0) + 1) ||
       !validPart(row)
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
-  const speech = rows.some((row) => row.transcription != null);
+  const generated =
+    Boolean(markdown) &&
+    (usedAI || rows.some((row) => row.transcription !== null || row.extraction !== null));
   for (const row of rows) {
     const name = partName(file, row.index);
-    if (!outputs.has(name)) return repair(name, speech);
+    if (!outputs.has(name)) return repair(name, generated);
   }
-  if (speech && !hasTranscript) return repair("transcription.txt", true);
-  return { rows, hasMetrics: outputs.has("metrics.json") };
+  if (markdown && generated && !hasMarkdown) return repair(markdown, true);
+  if (partCount !== rows.length) throw new Error(`Incomplete metadata for ${file.name}.`);
+  return { rows, usage };
 }
 
 // Publish each source folder only after all parts and metadata are complete.
@@ -267,6 +304,7 @@ async function writeSource(
   config: z.output<typeof settings>,
   transcript?: Transcript,
   previous?: Set<string>,
+  extract?: Extractor,
 ) {
   const directory = await outputFolder(root, file, true);
   await using temporary = await mkdtempDisposable(join(dirname(directory), ".parts-"));
@@ -286,13 +324,30 @@ async function writeSource(
       pageStart: part.pageStart ?? null,
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
-      ...(config.transcription && { transcription: part.transcription ?? null }),
+      transcription: part.transcription ?? null,
+      extraction: null,
     });
   }
   if (transcript?.sections) {
-    await writeFile(join(temporary.path, "transcription.txt"), formatTranscription(transcript));
+    await writeFile(join(temporary.path, "transcription.md"), formatTranscription(transcript));
   }
-  const usage = transcript?.metrics ?? transcriptionMetrics.parse({});
+  const usage = transcript?.metrics ?? mediaMetrics.parse({});
+  const { type } = file;
+  if (extract && (type === "pdf" || type === "image")) {
+    const blocks = await mapLimited(rows, config.extraction?.concurrency ?? 1, async (row) => {
+      const heading =
+        type === "image"
+          ? ""
+          : row.pageStart === row.pageEnd
+            ? `Page ${row.pageStart}`
+            : `Pages ${row.pageStart}–${row.pageEnd}`;
+      const label = heading ? `${file.name} — ${heading}` : file.name;
+      row.extraction = await extract(join(temporary.path, basename(row.path)), type, label, usage);
+      return [heading && `# ${heading}`, row.extraction].filter(Boolean).join("\n\n");
+    });
+    const content = blocks.join("\n\n");
+    await writeFile(join(temporary.path, "extraction.md"), content ? content + "\n" : "");
+  }
   await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
   if (!previous) {
@@ -312,29 +367,33 @@ async function writeSource(
 }
 
 /**
- * Splits local video, audio, PDFs and text into numbered files and returns one row per part.
+ * Splits local video, audio, PDFs and text, copies images and returns one row per part.
  * For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
  * `parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
  *
  * Each folder includes `metadata.json` with the returned rows and `metrics.json`
- * with the source's transcription totals. Completed folders are reused by default.
+ * with the source's AI usage. Completed folders are reused by default.
  * Choose a new output folder when changing files or settings.
  *
  * MP4 and MP3 playback can extend beyond the requested times to include complete
  * frames or audio packets. Only the primary video and audio tracks are kept.
  *
- * To transcribe recordings, install `@nshiab/journalism-ai` and set
- * `AI_TRANSCRIPTION_MODEL` or pass `transcription.model`. Gemini receives audio
- * from MP4, MP3 or WAV files. Ollama accepts WAV files only.
+ * For transcription or extraction, install `@nshiab/journalism-ai`.
+ * To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
+ * `transcription.model`. Only the audio track is sent for MP4 files.
  *
  * Transcription adjusts cuts to favor sentence endings, pauses, then word or
  * segment endings. Overlapping clips can share text. When a cut falls inside
  * an Ollama segment, clip text assumes the words are evenly spaced.
- * Each transcribed recording gets one `transcription.txt` with timestamps
+ * Each transcribed recording gets one `transcription.md` with timestamps
  * from the original recording.
  * Audio over 15 minutes is transcribed in roughly ten-minute sections with
  * five seconds of overlap. With diarization enabled, speaker labels restart
  * in each section. Check quotes and speaker identities against the recording.
+ *
+ * Extraction sends each image or PDF part to a model to read visible text
+ * and tables as Markdown. Each source gets one `extraction.md` with page
+ * headings for PDFs. Check quotations and figures against the original.
  *
  * @example
  * ```ts
@@ -374,21 +433,34 @@ async function writeSource(
  * console.log(clips[0]?.transcription);
  * ```
  *
+ * @example
+ * ```ts
+ * import { splitMedia } from "@nshiab/journalism-media";
+ *
+ * // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
+ * const pages = await splitMedia("report.pdf", "parts", {
+ *   extraction: { provider: "gemini", vertex: true, concurrency: 3 },
+ * });
+ * console.log(pages[0]?.extraction);
+ * ```
+ *
  * @param source - File, folder, glob or array of paths. Folders are searched
- * recursively. Folders and globs select MP4, MP3, WAV, PDF, UTF-8 TXT and MD files.
+ * recursively. Supports MP4, MP3, WAV, PDF, JPEG, PNG, WebP, UTF-8 TXT and MD.
+ * Images are copied unchanged with their original filename.
  * @param output - Destination folder. It cannot contain the source.
  * @param options.audio - Audio clip settings in seconds.
  * @param options.video - Video clip settings in seconds.
- * @param options.pdf - Split PDFs by page.
+ * @param options.pdf - Set `pages` to the number of pages per part (default 1).
  * @param options.text - `words` defaults to 500 per part. `tolerance` is a
  * word count and defaults to 20% of the target, rounded down. Cuts favor
  * blank lines, then sentence endings. Use `{ paragraphs: 3 }` instead to group
  * whole paragraphs. Parts are trimmed. Blank files produce no parts.
  * @param options.skip - Defaults to `true`. Restore saved rows with their
- * original settings. Missing metadata, numbered parts or a transcript for
- * saved speech cause that source to be reprocessed, which can incur charges.
- * Invalid metadata throws. Set to `false` to reject existing source folders
- * before transcription or splitting.
+ * original settings. Missing metadata, parts or generated Markdown cause
+ * that source to be reprocessed, which can incur charges.
+ * To repair AI-generated output, enable the original transcription or extraction
+ * option. Invalid metadata throws. Set to `false` to reject existing source folders
+ * before splitting or making AI requests.
  * @param options.transcription - Off by default. Set to `true` to use environment
  * settings, or pass an object with these options.
  * - `provider` defaults to `AI_TRANSCRIPTION_PROVIDER`, then `AI_PROVIDER`, then
@@ -403,17 +475,26 @@ async function writeSource(
  * - `concurrency` limits simultaneous requests across files and sections (default 1).
  * - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI
  *   cache in `.journalism-cache`. This does not disable folder reuse.
+ * @param options.extraction - Off by default. Set to `true` to use environment
+ * settings, or pass an object with these options.
+ * - `provider` defaults to `AI_EXTRACTION_PROVIDER`, then `AI_PROVIDER`, then
+ *   `"gemini"`.
+ * - `model` defaults to `AI_EXTRACTION_MODEL`.
+ * - Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
+ *   `credentials` settings as transcription.
+ * - `concurrency` limits simultaneous requests for images or PDF parts (default 1).
+ * - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI cache.
  * @param options.metrics - Pass `{}` to collect totals or reuse an object across calls.
  * Restored folders add the saved tokens, estimated cost and request duration
  * once per source. Missing `metrics.json` adds no usage. Failed requests can
  * still incur charges.
  * @param options.verbose - Log progress, request details and part counts without
- * transcript text or credentials. Defaults to `false`.
+ * generated text or credentials. Defaults to `false`.
  * @returns Rows sorted by source path, then part number. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
  * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
- * count. Rows created with transcription enabled include plain text in
- * `transcription`. Inapplicable values are `null`.
+ * count. Every row includes `transcription` for plain speech text and
+ * `extraction` for Markdown from images or PDF parts. Missing values are `null`.
  * @category Media
  */
 export default async function splitMedia(
@@ -458,12 +539,25 @@ export default async function splitMedia(
           credentials?: string | { email: string; privateKey: string };
           ollama?: { host: string; headers?: { [key: string]: string } };
         };
+    extraction?:
+      | boolean
+      | {
+          provider?: "gemini" | "ollama";
+          model?: string;
+          concurrency?: number;
+          cache?: boolean;
+          apiKey?: string;
+          vertex?: boolean;
+          project?: string;
+          location?: string;
+          credentials?: string | { email: string; privateKey: string };
+        };
     metrics?: {
       /** Provider requests, including failed attempts. */
       totalRequests?: number;
       /** Responses served by the Journalism AI cache. */
       totalCacheHits?: number;
-      /** Failed transcription sections. */
+      /** Failed transcription or extraction requests. */
       totalErrors?: number;
       /** Reported input tokens, including cached responses. */
       totalInputTokens?: number;
@@ -489,7 +583,7 @@ export default async function splitMedia(
   if (config.verbose)
     console.log(`Found ${files.length} source ${files.length === 1 ? "file" : "files"}.`);
   const restored = new Map<string, Rows>();
-  const restoredUsage = transcriptionMetrics.parse({});
+  const restoredUsage = mediaMetrics.parse({});
   const repairs = new Map<string, Set<string>>();
   const transcripts = new Map<string, Transcript>();
   const created = await mkdir(destination, { recursive: true });
@@ -502,17 +596,14 @@ export default async function splitMedia(
         throw new Error(
           `Output directory ${directory} already exists. Set skip: true to load saved parts or choose another output directory.`,
         );
-      const saved = await restore(file, directory, Boolean(config.transcription));
+      const saved = await restore(file, directory, config);
       if ("missing" in saved) {
         repairs.set(file.source, saved.outputs);
         if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${saved.missing}.`);
         continue;
       }
-      const { rows, hasMetrics } = saved;
-      if (config.metrics && hasMetrics) {
-        const usage = transcriptionMetrics.parse(
-          JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
-        );
+      const { rows, usage } = saved;
+      if (config.metrics && usage) {
         restoredUsage.totalInputTokens += usage.totalInputTokens;
         restoredUsage.totalOutputTokens += usage.totalOutputTokens;
         restoredUsage.totalCost += usage.totalCost;
@@ -528,14 +619,18 @@ export default async function splitMedia(
     }
   }
 
+  let extract: Extractor | undefined;
+  if (config.extraction) {
+    const documents = files.filter(({ type }) => type === "pdf" || type === "image");
+    const pending = documents.filter(({ source }) => !restored.has(source));
+    if (pending.length)
+      extract = await createExtractor(config.extraction, config.verbose, config.metrics);
+    else if (config.verbose && documents.length)
+      console.log("Extraction skipped for all documents. 0 requests, 0 cache hits.");
+  }
   const recordings = files.filter(({ type }) => type === "audio" || type === "video");
   if (config.transcription && recordings.length) {
     const pending = recordings.filter(({ source }) => !restored.has(source));
-    if (
-      config.transcription.provider === "ollama" &&
-      pending.some(({ source }) => extname(source).toLowerCase() !== ".wav")
-    )
-      throw new Error("Ollama transcription requires a WAV file.");
     if (pending.length) {
       await transcribe(pending, config.transcription, transcripts, config.verbose, config.metrics);
     } else if (config.verbose) {
@@ -549,10 +644,11 @@ export default async function splitMedia(
 
   const results: Rows = [];
   let skipped = 0;
-  for (const [position, file] of files.entries()) {
+  async function processSource(file: MediaFile, position: number) {
     const label = `[File ${position + 1} of ${files.length}] ${file.name}`;
     const saved = restored.get(file.source);
-    if (config.verbose && !saved) console.log(`${label} — Splitting`);
+    if (config.verbose && !saved)
+      console.log(`${label} — ${file.type === "image" ? "Copying" : "Splitting"}`);
     const rows =
       saved ??
       (await writeSource(
@@ -561,9 +657,10 @@ export default async function splitMedia(
         config,
         transcripts.get(file.source),
         repairs.get(file.source),
+        extract,
       ));
     transcripts.delete(file.source);
-    for (const row of rows) results.push(row);
+
     if (saved) skipped += rows.length;
     if (config.verbose) {
       const unit = file.type === "video" || file.type === "audio" ? "clip" : "output file";
@@ -572,6 +669,22 @@ export default async function splitMedia(
         `${label} — ${count} ${unit}${count === 1 ? "" : "s"} created, ${saved?.length ?? 0} skipped`,
       );
     }
+    return rows;
+  }
+  // A PDF uses the full limit for its parts. Images have one part each and share
+  // the same limit across consecutive files. Keep the original source order.
+  for (let start = 0; start < files.length;) {
+    let end = start + 1;
+    if (extract && files[start].type === "image") {
+      while (files[end]?.type === "image") end++;
+    }
+    const batch = await mapLimited(
+      files.slice(start, end),
+      config.extraction?.concurrency ?? 1,
+      (file, i) => processSource(file, start + i),
+    );
+    for (const rows of batch) for (const row of rows) results.push(row);
+    start = end;
   }
   if (config.verbose) {
     const seconds = ((performance.now() - started) / 1000).toFixed(2);
