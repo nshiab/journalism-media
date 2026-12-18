@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:644](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L644)
+Defined in: [splitMedia.ts:645](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L645)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -34,8 +34,10 @@ the first cut there.
 Within that window, prefer a sentence ending, then a pause of at least
 0.4 seconds, then a word or segment ending. If none is available, cut at
 the target. A short remainder within that window joins the last clip.
-A word belongs to the clip containing its midpoint. A midpoint exactly on
-a cut goes to the next clip. For Ollama segments, word spacing is estimated.
+Each word normally goes to the clip containing its midpoint. A midpoint
+exactly on a cut goes to the next clip. If overlapping timestamps would
+reverse the words, the library keeps them together in transcript order.
+For Ollama segments, it estimates word spacing within the recording.
 Each transcribed recording gets one `textContent.md` with timestamps
 from the original recording.
 
@@ -43,10 +45,9 @@ For audio longer than 15 minutes, the library sends roughly ten-minute
 sections to the transcription provider. Each internal boundary gets 15
 seconds of padding on each side. The library uses timestamps and text to
 match words across the 30 shared seconds before creating consecutive clips.
-It keeps unmatched words and chooses one reading for conflicting words
-aligned to the same audio. With diarization enabled,
-speaker labels restart in each section. Check quotes and speaker identities
-against the recording.
+It keeps unmatched words and uses one request's version of each conflicting
+phrase. With diarization enabled, speaker labels restart in each section.
+Check quotes and speaker identities against the recording.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page

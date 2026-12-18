@@ -103,14 +103,40 @@ test("a long segment across several cuts preserves all words once, including pun
   expect(marks.map((clip) => clip.transcript)).toEqual([null, "…"]);
 });
 
-test("keeps words whose estimated times extend past the recording edges", () => {
+test.each([false, true])(
+  "keeps words whose estimated times extend past the recording edges (segment: %s)",
+  (segment) => {
+    const clips = [
+      ...clipWindows(1, 61, 30, [
+        { text: "First", start: 0.8, end: 1.1, segment },
+        { text: "last.", start: 60.9, end: 61.2, segment },
+      ]),
+    ];
+    expect(clips.map((clip) => clip.transcript)).toEqual(["First", "last."]);
+  },
+);
+
+test("preserves transcript order when overlapping words have reversed midpoints", () => {
   const clips = [
-    ...clipWindows(1, 61, 30, [
-      { text: "First", start: 0.8, end: 1.1 },
-      { text: "last.", start: 60.9, end: 61.2 },
+    ...clipWindows(0, 120, 60, [
+      { text: "We", start: 59.6, end: 60.6 },
+      { text: "won.", start: 59.8, end: 60 },
+      { text: "Today", start: 61, end: 62 },
     ]),
   ];
-  expect(clips.map((clip) => clip.transcript)).toEqual(["First", "last."]);
+  expect(clips[0].end).toBe(60);
+  expect(clips.map((clip) => clip.transcript)).toEqual(["We won.", "Today"]);
+});
+
+test("keeps the remainder of an overlapping segment before the next sentence", () => {
+  const clips = [
+    ...clipWindows(0, 120, 60, [
+      { text: "And we", start: 59, end: 61, segment: true },
+      { text: "won.", start: 59.8, end: 60, segment: true },
+      { text: "Today", start: 61, end: 62, segment: true },
+    ]),
+  ];
+  expect(clips.map((clip) => clip.transcript)).toEqual(["And we won.", "Today"]);
 });
 
 test("automatically looks up to 15 seconds either side of a one-minute target", () => {

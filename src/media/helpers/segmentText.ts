@@ -6,21 +6,17 @@ export function words(text: string) {
   return Array.from(tokenizer.segment(text)).filter((word) => word.isWordLike);
 }
 
-// Ollama times whole segments. Estimate the words in a partial segment without
-// presenting estimated word times as actual speech boundaries in the TXT file.
-export function segmentText(unit: TimedText, start: number, end: number) {
-  const text = unit.text.trim();
-  if (unit.start === unit.end || (start <= unit.start && end >= unit.end)) return text;
-  const tokens = words(text);
-  if (!tokens.length) {
-    const midpoint = (unit.start + unit.end) / 2;
-    return midpoint >= start && midpoint < end ? text : "";
-  }
-
-  function offset(time: number) {
-    const fraction = (time - unit.start) / (unit.end - unit.start);
-    const index = Math.ceil(fraction * tokens.length - 0.5);
-    return index <= 0 ? 0 : (tokens[index]?.index ?? text.length);
-  }
-  return text.slice(offset(start), offset(end)).trim();
+// Return the text offset just before the first word whose midpoint is at or
+// after the cut. Clamp rounded timestamps before estimating Ollama word times.
+export function segmentOffset(unit: TimedText, cut: number, first: number, last: number) {
+  if (cut === last) return unit.text.length;
+  if (unit.start >= cut) return 0;
+  if (unit.end <= cut) return unit.text.length;
+  const start = Math.max(first, unit.start);
+  const end = Math.min(last, unit.end);
+  const tokens = unit.segment ? words(unit.text) : [];
+  if (!tokens.length) return (start + end) / 2 < cut ? unit.text.length : 0;
+  const fraction = (cut - start) / (end - start);
+  const index = Math.ceil(fraction * tokens.length - 0.5);
+  return index <= 0 ? 0 : (tokens[index]?.index ?? unit.text.length);
 }

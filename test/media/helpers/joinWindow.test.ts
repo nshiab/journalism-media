@@ -57,14 +57,61 @@ test("keeps distinct words whose timestamps overlap by only ten milliseconds", (
   expect(merge(left, right)).toBe("We never approved it.");
 });
 
-test("uses the reading farther from the request edge for conflicting words", () => {
-  const left = [word(1, "three", 590), word(1, "years", 610)];
-  const right = [word(2, "four", 590), word(2, "months", 610)];
-  expect(merge(left, right)).toBe("three months");
+test.each([600, 600.6, 610])(
+  "keeps a disputed duration together when its unit starts at %ss",
+  (time) => {
+    const left = [word(1, "three", 599.6, 599.95), word(1, "years", time, time + 0.4)];
+    const right = [word(2, "four", 599.6, 599.95), word(2, "months", time, time + 0.4)];
+    expect(merge(left, right)).toMatch(/^(three years|four months)$/);
+  },
+);
+
+test.each([
+  { time: 595, expected: "three years" },
+  { time: 603, expected: "four full months" },
+])("keeps unmatched words around unequal readings at $time", ({ time, expected }) => {
+  const left = [
+    word(1, "For", time - 1),
+    word(1, "three", time, time + 0.6),
+    word(1, "years", time + 0.6, time + 1.2),
+  ];
+  const right = [
+    word(2, "four", time, time + 0.4),
+    word(2, "full", time + 0.4, time + 0.8),
+    word(2, "months", time + 0.8, time + 1.2),
+    word(2, "only.", time + 1.5),
+  ];
+  expect(merge(left, right)).toBe(`For ${expected} only.`);
 });
 
-test("keeps similar words spoken separately", () => {
-  const left = [word(1, "would", 599.6, 599.9)];
+test("chooses independently between conflicting phrases separated by a match", () => {
+  const left = [
+    word(1, "three", 590),
+    word(1, "years", 590.5),
+    word(1, "and", 600),
+    word(1, "six", 610),
+    word(1, "days", 610.5),
+  ];
+  const right = [
+    word(2, "four", 590),
+    word(2, "months", 590.5),
+    word(2, "and", 600),
+    word(2, "five", 610),
+    word(2, "weeks", 610.5),
+  ];
+  expect(merge(left, right)).toBe("three years and five weeks");
+});
+
+test.each([1, 2])("keeps a word from section %i between separate disagreements", (section) => {
+  const left = [word(1, "Now", 590), word(1, "lose.", 610)];
+  const right = [word(2, "Then", 590), word(2, "again.", 610)];
+  const source = section === 1 ? left : right;
+  source.splice(1, 0, word(section, "never", 600));
+  expect(merge(left, right)).toMatch(/^(Now never lose|Then never again)\.$/);
+});
+
+test.each([599.9, 600])("keeps similar words spoken separately (first ends at %s)", (end) => {
+  const left = [word(1, "would", 599.6, end)];
   const right = [word(2, "could", 600, 600.3)];
   expect(merge(left, right)).toBe("would could");
 });
@@ -89,9 +136,16 @@ test.each([1, 2])("keeps a negation heard only in Ollama section %i", (section) 
   expect(merge(left, right)).toBe(full);
 });
 
-test("keeps identical phrases spoken at different times within the shared audio", () => {
-  const left = [segment(1, "Read the report.", 592, 595)];
-  const right = [segment(2, "Read the report.", 604, 607)];
+test.each([-1, 1])("merges the same Ollama phrase with a %is timestamp shift", (shift) => {
+  const text = "The proposal was rejected by a vote of ten to one.";
+  const left = [segment(1, text, 594, 598)];
+  const right = [segment(2, text, 594 + shift, 598 + shift)];
+  expect(merge(left, right)).toBe(text);
+});
+
+test.each([593, 604])("keeps a repeated Ollama phrase starting at %is", (start) => {
+  const left = [segment(1, "Read the report.", 592, 593)];
+  const right = [segment(2, "Read the report.", start, start + 1)];
   expect(merge(left, right)).toBe("Read the report. Read the report.");
 });
 

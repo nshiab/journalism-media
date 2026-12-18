@@ -35,31 +35,63 @@ function center(token: Token) {
   return (token.start + token.end) / 2;
 }
 
-// Allow a single spelling difference in a longer word when the estimates
-// just touch. Short words can change the sense entirely.
-function similar(a: string, b: string) {
-  if (a.length < 5 || a.length !== b.length) return false;
-  let differences = 0;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i] && ++differences > 1) return false;
-  }
-  return true;
-}
-
-// Give matching words priority over conflicting readings of the same audio.
+// Match the words both sections agree on before resolving disagreements.
 // Allow more timing drift for estimated positions than for timed words.
 function score(a: Token, b: Token) {
   const delta = Math.abs(center(a) - center(b));
   const estimated = a.unit.segment && b.unit.segment;
-  if (estimated && (a.unit.end < b.unit.start || b.unit.end < a.unit.start)) return 0;
-  const drift = estimated ? Math.max(0.5, 2 * (a.end - a.start), 2 * (b.end - b.start)) : 0.5;
+  if (estimated && delta !== 0 && (a.unit.end <= b.unit.start || b.unit.end <= a.unit.start))
+    return 0;
+  const drift = estimated ? Math.max(1, 2 * (a.end - a.start), 2 * (b.end - b.start)) : 0.5;
   if (a.key === b.key && delta <= drift) return 3 - delta / drift;
-  // Adjacent words may overlap slightly even when both were spoken.
+  // Allow -ise/-ize spelling variants even when the estimates just touch.
+  // A single letter difference alone could also be distinct words like would/could.
   const overlap = Math.min(a.end, b.end) - Math.max(a.start, b.start);
-  if (overlap >= 0 && delta <= 0.5 && similar(a.key, b.key)) return 1;
-  if (delta === 0 || (overlap > 0 && overlap >= Math.min(a.end - a.start, b.end - b.start) / 2))
-    return 0.5;
+  if (
+    overlap >= 0 &&
+    delta <= 0.5 &&
+    a.key.replace(/ise(d|s)?$/, "ize$1") === b.key.replace(/ise(d|s)?$/, "ize$1")
+  )
+    return 1;
   return 0;
+}
+
+// Between matches, keep unmatched words from both requests. When two
+// readings cover the same audio, take the entire disputed phrase from one
+// request, even if they disagree about the number of words.
+function mergeGap(left: Token[], right: Token[], middle: number) {
+  if (!left.length || !right.length) return left.concat(right);
+  const conflicts: { start: number; end: number }[] = [];
+  for (const a of left) {
+    for (const b of right) {
+      const overlap = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+      if (
+        center(a) === center(b) ||
+        (overlap > 0 && overlap >= Math.min(a.end - a.start, b.end - b.start) / 2)
+      ) {
+        const start = Math.min(a.start, b.start);
+        const end = Math.max(a.end, b.end);
+        const previous = conflicts.at(-1);
+        // Leave room for words heard by only one request during a pause.
+        if (previous && start - previous.end < 0.4) {
+          previous.start = Math.min(previous.start, start);
+          previous.end = Math.max(previous.end, end);
+        } else conflicts.push({ start, end });
+      }
+    }
+  }
+  // Only switch readings at a shared word. A pause alone can separate
+  // a number from its unit, so it is unsafe to switch sources there.
+  const preferLeft =
+    !conflicts.length || (conflicts[0].start + conflicts[conflicts.length - 1].end) / 2 <= middle;
+  function unmatched(word: Token) {
+    const time = center(word);
+    return !conflicts.some(({ start, end }) => start <= time && time <= end);
+  }
+  const merged = preferLeft
+    ? left.concat(right.filter(unmatched))
+    : left.filter(unmatched).concat(right);
+  return merged.sort((a, b) => a.start - b.start);
 }
 
 // Align just the shared audio, in order. Each token can match at most once,
@@ -77,29 +109,24 @@ function align(left: Token[], right: Token[], middle: number) {
   }
 
   const result: Token[] = [];
+  let leftStart = 0;
+  let rightStart = 0;
   let i = 0;
   let j = 0;
   while (i < left.length && j < right.length) {
-    const a = left[i];
-    const b = right[j];
-    const match = score(a, b);
+    const match = score(left[i], right[j]);
     if (match && match + scores[i + 1][j + 1] === scores[i][j]) {
-      // For a disagreement use the reading farther from its request edge.
-      result.push(a.key === b.key || (center(a) + center(b)) / 2 <= middle ? a : b);
-      i++;
-      j++;
-    } else if (
-      scores[i + 1][j] > scores[i][j + 1] ||
-      (scores[i + 1][j] === scores[i][j + 1] && a.start <= b.start)
-    ) {
-      result.push(a);
+      result.push(...mergeGap(left.slice(leftStart, i), right.slice(rightStart, j), middle));
+      result.push(left[i]);
+      leftStart = ++i;
+      rightStart = ++j;
+    } else if (scores[i + 1][j] > scores[i][j + 1]) {
       i++;
     } else {
-      result.push(b);
       j++;
     }
   }
-  return result.concat(left.slice(i), right.slice(j));
+  return result.concat(mergeGap(left.slice(leftStart), right.slice(rightStart), middle));
 }
 
 export default function joinWindow(

@@ -533,6 +533,11 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
   expect(plain).toContain("[00:50:00]");
 });
 
+function spokenText(markdown: string) {
+  // Read only the paragraphs following timestamp labels, excluding section notices.
+  return Array.from(markdown.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]).join(" ");
+}
+
 test("recovered Gemini words stay in order in the clips and saved transcript", async () => {
   await longRecording(1200);
   const word = (word: string, start: number) => ({
@@ -563,9 +568,36 @@ test("recovered Gemini words stay in order in the clips and saved transcript", a
   const expected = "We never approved this deal.";
   expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
   const txt = await readFile("merged/long.wav/textContent.md", "utf8");
-  const speech = Array.from(txt.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]);
-  expect(speech.join(" ")).toBe(expected);
+  expect(spokenText(txt)).toBe(expected);
   expect(txt).toContain("**[00:10:00] Section 1 Speaker 1**\n\napproved");
+});
+
+test("clips and Markdown use one complete reading of a disputed duration", async () => {
+  await longRecording(1200);
+  const vote = "The proposal was rejected by a vote of ten to one.";
+  // In the second request, 0 seconds corresponds to 9:45 in the recording.
+  const sections = [
+    [
+      { text: vote, start: 594, end: 598 },
+      { text: "Three years.", start: 599.6, end: 600.4 },
+    ],
+    [
+      { text: vote, start: 10, end: 14 },
+      { text: "Four months.", start: 14.6, end: 15.4 },
+    ],
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const segments = sections.shift();
+    const text = segments?.map((item) => item.text).join(" ");
+    return Response.json({ task: "transcribe", duration: 615, text, segments });
+  });
+  const rows = await splitMedia("long.wav", "vote", {
+    transcription: { provider: "ollama", model: "test", cache: false },
+  });
+  const transcript = rows.flatMap((row) => row.textContent ?? []).join(" ");
+  expect([`${vote} Three years.`, `${vote} Four months.`]).toContain(transcript);
+  const txt = await readFile("vote/long.wav/textContent.md", "utf8");
+  expect(spokenText(txt)).toBe(transcript);
 });
 
 test("keeps both sides of a shared phrase across long Ollama segments", async () => {
