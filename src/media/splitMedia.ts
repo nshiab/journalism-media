@@ -82,8 +82,8 @@ const metadata = z.array(
     pageStart: z.int().positive().nullable(),
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
-    transcription: z.string().nullable().optional(),
-    extraction: z.string().nullable().optional(),
+    transcription: z.string().nullable(),
+    extraction: z.string().nullable(),
   }),
 );
 
@@ -231,6 +231,7 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
   const document = file.type === "image" || file.type === "pdf";
   const markdown = recording ? "transcription.md" : document ? "extraction.md" : undefined;
   const generating = recording ? config.transcription : document && config.extraction;
+  let partCount = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const name = entry.name;
     const index = Number(parse(name).name.match(/-(\d+)$/)?.[1]);
@@ -240,11 +241,22 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
         : Number.isSafeInteger(index) && index > 0 && name === partName(file, index);
     if (!part && name !== "metadata.json" && name !== "metrics.json" && name !== markdown) continue;
     if (!entry.isFile()) throw new Error(`Unsafe output file: ${join(directory, name)}`);
+    if (part) partCount++;
     outputs.add(name);
   }
   // Markdown may be handwritten. Never remove it as a stale part.
   const hasMarkdown = markdown && outputs.delete(markdown);
+  const usage =
+    outputs.has("metrics.json") && (config.metrics || markdown)
+      ? mediaMetrics.parse(JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")))
+      : undefined;
+  // An image with no visible text still has an extraction file.
+  const usedAI = Boolean(usage && (usage.totalRequests || usage.totalCacheHits));
   function repair(missing: string, generated: boolean) {
+    if (generated && !generating) {
+      const option = recording ? "transcription" : "extraction";
+      throw new Error(`To repair ${file.name}, enable ${option} or use a fresh output directory.`);
+    }
     if (markdown && hasMarkdown && generating && !generated) {
       throw new Error(
         `Cannot overwrite ${join(directory, markdown)}. Use a fresh output directory.`,
@@ -253,14 +265,9 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
     return { outputs, missing };
   }
   if (!outputs.has("metadata.json")) {
-    // Request or cache usage can identify a previous AI run.
-    if (hasMarkdown && generating && outputs.has("metrics.json")) {
-      const usage = mediaMetrics.parse(
-        JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
-      );
-      return repair("metadata.json", usage.totalRequests > 0 || usage.totalCacheHits > 0);
-    }
-    return repair("metadata.json", false);
+    if (partCount && !outputs.has("metrics.json"))
+      throw new Error(`Cannot overwrite files in ${directory} without metadata or metrics.`);
+    return repair("metadata.json", usedAI);
   }
   const rows = metadata.parse(JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")));
   if (recording && !rows.length) throw new Error(`Empty recording metadata for ${file.name}.`);
@@ -273,19 +280,21 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       row.path !== expected ||
       row.index !== i + 1 ||
       row.type !== file.type ||
+      (file.type === "pdf" && row.pageStart !== (rows[i - 1]?.pageEnd ?? 0) + 1) ||
       !validPart(row)
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
   }
-  const generated = recording
-    ? rows.some((row) => row.transcription != null)
-    : document && rows.some((row) => row.extraction !== undefined);
+  const generated =
+    Boolean(markdown) &&
+    (usedAI || rows.some((row) => row.transcription !== null || row.extraction !== null));
   for (const row of rows) {
     const name = partName(file, row.index);
     if (!outputs.has(name)) return repair(name, generated);
   }
   if (markdown && generated && !hasMarkdown) return repair(markdown, true);
-  return { rows, hasMetrics: outputs.has("metrics.json") };
+  if (partCount !== rows.length) throw new Error(`Incomplete metadata for ${file.name}.`);
+  return { rows, usage };
 }
 
 // Publish each source folder only after all parts and metadata are complete.
@@ -315,8 +324,8 @@ async function writeSource(
       pageStart: part.pageStart ?? null,
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
-      ...(config.transcription && { transcription: part.transcription ?? null }),
-      ...(config.extraction && { extraction: null }),
+      transcription: part.transcription ?? null,
+      extraction: null,
     });
   }
   if (transcript?.sections) {
@@ -449,7 +458,8 @@ async function writeSource(
  * @param options.skip - Defaults to `true`. Restore saved rows with their
  * original settings. Missing metadata, parts or generated Markdown cause
  * that source to be reprocessed, which can incur charges.
- * Invalid metadata throws. Set to `false` to reject existing source folders
+ * To repair AI-generated output, enable the original transcription or extraction
+ * option. Invalid metadata throws. Set to `false` to reject existing source folders
  * before splitting or making AI requests.
  * @param options.transcription - Off by default. Set to `true` to use environment
  * settings, or pass an object with these options.
@@ -483,9 +493,8 @@ async function writeSource(
  * @returns Rows sorted by source path, then part number. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
  * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
- * count. Rows created with transcription enabled include plain text in
- * `transcription`. With extraction enabled, `extraction` contains the Markdown
- * for that part or `null` if no text was found. Inapplicable values are `null`.
+ * count. Every row includes `transcription` for plain speech text and
+ * `extraction` for Markdown from images or PDF parts. Missing values are `null`.
  * @category Media
  */
 export default async function splitMedia(
@@ -593,11 +602,8 @@ export default async function splitMedia(
         if (config.verbose) console.log(`Reprocessing ${file.name} — missing ${saved.missing}.`);
         continue;
       }
-      const { rows, hasMetrics } = saved;
-      if (config.metrics && hasMetrics) {
-        const usage = mediaMetrics.parse(
-          JSON.parse(await readFile(join(directory, "metrics.json"), "utf8")),
-        );
+      const { rows, usage } = saved;
+      if (config.metrics && usage) {
         restoredUsage.totalInputTokens += usage.totalInputTokens;
         restoredUsage.totalOutputTokens += usage.totalOutputTokens;
         restoredUsage.totalCost += usage.totalCost;

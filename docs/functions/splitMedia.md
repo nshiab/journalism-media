@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:491](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L491)
+Defined in: [splitMedia.ts:500](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L500)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -170,7 +170,8 @@ Pages per part. Defaults to 1.
 Defaults to `true`. Restore saved rows with their
 original settings. Missing metadata, parts or generated Markdown cause
 that source to be reprocessed, which can incur charges.
-Invalid metadata throws. Set to `false` to reject existing source folders
+To repair AI-generated output, enable the original transcription or extraction
+option. Invalid metadata throws. Set to `false` to reject existing source folders
 before splitting or making AI requests.
 
 #### text?
@@ -239,9 +240,8 @@ Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds 
 Rows sorted by source path, then part number. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
 and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count. Rows created with transcription enabled include plain text in
-`transcription`. With extraction enabled, `extraction` contains the Markdown
-for that part or `null` if no text was found. Inapplicable values are `null`.
+count. Every row includes `transcription` for plain speech text and
+`extraction` for Markdown from images or PDF parts. Missing values are `null`.
 
 ## Examples
 

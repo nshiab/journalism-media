@@ -32,6 +32,8 @@ test("discovers mixed files, preserves nested paths, skips duplicates and exclud
     pageStart: null,
     pageEnd: null,
     words: 1,
+    transcription: null,
+    extraction: null,
   });
   expect(await run()).toEqual(rows);
   expect(await splitMedia("folder/*", "shallow")).toHaveLength(1);

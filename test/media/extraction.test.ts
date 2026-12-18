@@ -57,7 +57,7 @@ test("images keep their filenames and bytes with extraction off", async () => {
       words: null,
       pageStart: null,
     });
-    expect(row).not.toHaveProperty("extraction");
+    expect(row.extraction).toBeNull();
     expect(await readFile(row.path, "utf8")).toBe(name);
   }
   expect(await splitMedia("photos", "copies")).toEqual(rows);
@@ -317,5 +317,74 @@ test("missing or conflicting extraction options fail before any provider request
   await expect(
     splitMedia("credentials.jpg", "bad-limit", { extraction: { concurrency: 0 } }),
   ).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("restored and newly extracted rows have the same columns for SDA", async () => {
+  await mkdir("sources");
+  await writeFile("sources/a.txt", "notes");
+  await splitMedia("sources", "parts");
+  await writeFile("sources/b.png", "image");
+  fetch.mockResolvedValueOnce(reply({ text: "A quotation" }));
+  const rows = await splitMedia("sources", "parts", { extraction: gemini });
+  expect(Object.keys(rows[0])).toEqual(Object.keys(rows[1]));
+  expect(rows.map((r) => [r.transcription, r.extraction])).toEqual([
+    [null, null],
+    [null, "A quotation"],
+  ]);
+  expect(await splitMedia("sources", "parts")).toEqual(rows);
+});
+
+test("a repair preserves saved extraction when extraction is disabled", async () => {
+  await report("archive.pdf", 700);
+  fetch.mockImplementation(async () => reply({ text: table }));
+  const rows = await splitMedia("archive.pdf", "archive", { extraction: gemini });
+  await rm(rows[1].path);
+  await expect(splitMedia("archive.pdf", "archive")).rejects.toThrow(/extraction/);
+  expect(JSON.parse(await readFile("archive/archive.pdf/metadata.json", "utf8"))).toEqual(rows);
+  expect(await splitMedia("archive.pdf", "archive", { extraction: gemini })).toEqual(rows);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+test("a repair cannot overwrite an unrelated copy of an image", async () => {
+  await writeFile("photo.png", "new");
+  await mkdir("output/photo.png", { recursive: true });
+  await writeFile("output/photo.png/photo.png", "original");
+  await expect(splitMedia("photo.png", "output")).rejects.toThrow(/overwrite/);
+  expect(await readFile("output/photo.png/photo.png", "utf8")).toBe("original");
+});
+
+test("skip detects truncated PDF rows and gaps in page ranges", async () => {
+  await report("pages.pdf");
+  const rows = await splitMedia("pages.pdf", "pages");
+  for (const invalid of [rows.slice(0, 1), [rows[0], { ...rows[1], pageStart: 1 }, rows[2]]]) {
+    await writeFile("pages/pages.pdf/metadata.json", JSON.stringify(invalid));
+    await expect(splitMedia("pages.pdf", "pages")).rejects.toThrow(/metadata/i);
+  }
+});
+
+test("explicit Vertex key ignores an ambient deployment", async () => {
+  vi.stubEnv("AI_PROJECT", "ambient");
+  vi.stubEnv("AI_LOCATION", "us-central1");
+  await writeFile("express.png", "photo");
+  fetch.mockResolvedValueOnce(reply({ text: "text" }));
+  await splitMedia("express.png", "express", {
+    extraction: { ...gemini, vertex: true, cache: false },
+  });
+  const [url] = fetch.mock.calls[0];
+  const endpoint = new URL(url instanceof Request ? url.url : url.toString());
+  expect(endpoint.hostname).toBe("aiplatform.googleapis.com");
+  expect(endpoint.pathname).not.toContain("/projects/");
+});
+
+test("partial Vertex settings never fall through to a Developer API key", async () => {
+  vi.stubEnv("AI_KEY", "developer");
+  vi.stubEnv("AI_LOCATION", undefined);
+  await writeFile("private.png", "photo");
+  await expect(
+    splitMedia("private.png", "private", {
+      extraction: { model: gemini.model, project: "chosen" },
+    }),
+  ).rejects.toThrow(/location/i);
   expect(fetch).not.toHaveBeenCalled();
 });
