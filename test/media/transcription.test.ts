@@ -26,7 +26,7 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
     const content = z.object({ parts: z.array(z.object({ inlineData })) });
     const { contents } = z.object({ contents: z.array(content) }).parse(JSON.parse(init.body));
     const audio = contents[0].parts[0].inlineData;
-    expect(audio.mimeType).toBe("audio/m4a");
+    expect(audio.mimeType).toBe("audio/mp4");
     const source = new BufferSource(Buffer.from(audio.data, "base64"));
     const input = new Input({ source, formats: [MP4] });
     try {
@@ -198,18 +198,36 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(lengths).toHaveLength(3);
 });
 
-test("Ollama rejects MP3 and MP4 before sending anything", async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
-  for (const file of ["blue.mp4", "tone.mp3"]) {
+test.each(["tone.mp3", "blue.mp4"])(
+  "Ollama receives audio from %s and returns its own format error",
+  async (name) => {
+    const path = "test/data/media/" + name;
+    const fetch = vi.fn(async (_url: string, { body }: RequestInit) => {
+      if (!(body instanceof FormData)) throw new Error("Expected multipart audio");
+      const file = body.get("file");
+      if (!(file instanceof File)) throw new Error("Expected an audio file");
+      const bytes = await file.arrayBuffer();
+      if (name === "tone.mp3") {
+        expect(file.type).toBe("audio/mpeg");
+        expect(Buffer.from(bytes)).toEqual(await readFile(path));
+      } else {
+        expect(file.type).toBe("audio/mp4");
+        using input = new Input({ source: new BufferSource(bytes), formats: [MP4] });
+        expect(await input.getPrimaryAudioTrack()).toBeTruthy();
+        expect(await input.getPrimaryVideoTrack()).toBeNull();
+      }
+      return new Response("Model rejected this recording", { status: 400 });
+    });
+    vi.stubGlobal("fetch", fetch);
     await expect(
-      splitMedia(`test/data/media/${file}`, "unsupported", {
+      splitMedia(path, "unsupported", {
         transcription: { provider: "ollama", model: "test-model" },
       }),
-    ).rejects.toThrow(/WAV/i);
-  }
-  expect(fetch).not.toHaveBeenCalled();
-});
+    ).rejects.toThrow(/400.*Model rejected this recording/);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await readdir("unsupported")).toEqual([]);
+  },
+);
 
 test("checks for existing clips before sending audio and never transcribes twice for preflight", async () => {
   await mkdir("existing");

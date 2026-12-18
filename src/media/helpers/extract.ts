@@ -54,6 +54,7 @@ export default async function createExtractor(
       model,
       cache,
       schemaJson,
+      files: [{ path, type }],
       processResponse(value: unknown) {
         const { text } = response.parse(value);
         return text?.trim() || null;
@@ -67,8 +68,8 @@ export default async function createExtractor(
     try {
       const result =
         provider === "ollama"
-          ? await ai.askOllama(prompt, { ...request, files: [{ path, type: "image" }] })
-          : await ai.askGemini(prompt, { ...request, ...gemini, files: [{ path, type }] });
+          ? await ai.askOllama(prompt, request)
+          : await ai.askGemini(prompt, { ...request, ...gemini });
       recordUsage(result, usage, metrics);
       if (verbose) {
         const status = result.fromCache ? "Extraction loaded from cache" : "Extracted";

@@ -179,18 +179,31 @@ test("Ollama receives local image bytes, handles blank images and shares the lim
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-test("rejects unsupported PDFs before transcription or extraction, except on complete restores", async () => {
-  await report("unsupported.pdf");
-  await writeFile("shot.jpg", "picture");
-  const extraction: { provider: "ollama"; model: string } = { provider: "ollama", model: "test" };
-  const sources = ["shot.jpg", "test/data/media/tone.mp3", "unsupported.pdf"];
-  await expect(splitMedia(sources, "blocked", { transcription: true, extraction })).rejects.toThrow(
-    /Ollama extraction supports images only/,
+test("Ollama receives PDF parts, reports its own errors and skips restored outputs", async () => {
+  await report("report.pdf");
+  const extraction = { provider: "ollama", model: "vision" } satisfies NonNullable<
+    Parameters<typeof splitMedia>[2]
+  >["extraction"];
+  const metrics = {};
+  fetch.mockImplementation(async (_url, init) => {
+    if (typeof init?.body !== "string") throw new Error("Expected Ollama JSON");
+    const { messages } = z
+      .object({
+        messages: z.array(z.object({ images: z.array(z.string()) })),
+      })
+      .parse(JSON.parse(init.body));
+    const part = await PDFDocument.load(Buffer.from(messages[0].images[0], "base64"));
+    expect(part.getPageCount()).toBe(1);
+    return Response.json({ error: "Model rejected this PDF" }, { status: 400 });
+  });
+  await expect(splitMedia("report.pdf", "reports", { extraction, metrics })).rejects.toThrow(
+    /report.pdf.*Page 1.*Model rejected this PDF/,
   );
-  expect(await readdir("blocked")).toEqual([]);
-  const saved = await splitMedia("unsupported.pdf", "blocked");
-  expect(await splitMedia("unsupported.pdf", "blocked", { extraction })).toEqual(saved);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(metrics).toMatchObject({ totalRequests: 1, totalErrors: 1 });
+  expect(await readdir("reports")).toEqual([]);
+  const saved = await splitMedia("report.pdf", "reports");
+  expect(await splitMedia("report.pdf", "reports", { extraction })).toEqual(saved);
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 test("malformed output fails the source and stops queued work without caching the failure", async () => {

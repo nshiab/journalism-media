@@ -370,9 +370,8 @@ async function writeSource(
  * frames or audio packets. Only the primary video and audio tracks are kept.
  *
  * For transcription or extraction, install `@nshiab/journalism-ai`.
- * To transcribe recordings, set
- * `AI_TRANSCRIPTION_MODEL` or pass `transcription.model`. Gemini receives audio
- * from MP4, MP3 or WAV files. Ollama accepts WAV files only.
+ * To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
+ * `transcription.model`. Only the audio track is sent for MP4 files.
  *
  * Transcription adjusts cuts to favor sentence endings, pauses, then word or
  * segment endings. Overlapping clips can share text. When a cut falls inside
@@ -469,8 +468,7 @@ async function writeSource(
  * @param options.extraction - Off by default. Set to `true` to use environment
  * settings, or pass an object with these options.
  * - `provider` defaults to `AI_EXTRACTION_PROVIDER`, then `AI_PROVIDER`, then
- *   `"gemini"`. Gemini accepts images and PDFs. Ollama requires a vision
- *   model and accepts images only.
+ *   `"gemini"`.
  * - `model` defaults to `AI_EXTRACTION_MODEL`.
  * - Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
  *   `credentials` settings as transcription.
@@ -619,9 +617,6 @@ export default async function splitMedia(
   if (config.extraction) {
     const documents = files.filter(({ type }) => type === "pdf" || type === "image");
     const pending = documents.filter(({ source }) => !restored.has(source));
-    if (config.extraction.provider === "ollama" && pending.some(({ type }) => type === "pdf")) {
-      throw new Error("Ollama extraction supports images only. Use Gemini for PDF files.");
-    }
     if (pending.length)
       extract = await createExtractor(config.extraction, config.verbose, config.metrics);
     else if (config.verbose && documents.length)
@@ -630,11 +625,6 @@ export default async function splitMedia(
   const recordings = files.filter(({ type }) => type === "audio" || type === "video");
   if (config.transcription && recordings.length) {
     const pending = recordings.filter(({ source }) => !restored.has(source));
-    if (
-      config.transcription.provider === "ollama" &&
-      pending.some(({ source }) => extname(source).toLowerCase() !== ".wav")
-    )
-      throw new Error("Ollama transcription requires a WAV file.");
     if (pending.length) {
       await transcribe(pending, config.transcription, transcripts, config.verbose, config.metrics);
     } else if (config.verbose) {

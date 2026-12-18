@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:493](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L493)
+Defined in: [splitMedia.ts:491](https://github.com/nshiab/journalism-media/blob/v0.1.1/src/media/splitMedia.ts#L491)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -22,9 +22,8 @@ MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
 
 For transcription or extraction, install `@nshiab/journalism-ai`.
-To transcribe recordings, set
-`AI_TRANSCRIPTION_MODEL` or pass `transcription.model`. Gemini receives audio
-from MP4, MP3 or WAV files. Ollama accepts WAV files only.
+To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
+`transcription.model`. Only the audio track is sent for MP4 files.
 
 Transcription adjusts cuts to favor sentence endings, pauses, then word or
 segment endings. Overlapping clips can share text. When a cut falls inside
@@ -88,8 +87,7 @@ Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds 
 Off by default. Set to `true` to use environment
 settings, or pass an object with these options.
 - `provider` defaults to `AI_EXTRACTION_PROVIDER`, then `AI_PROVIDER`, then
-  `"gemini"`. Gemini accepts images and PDFs. Ollama requires a vision
-  model and accepts images only.
+  `"gemini"`.
 - `model` defaults to `AI_EXTRACTION_MODEL`.
 - Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
   `credentials` settings as transcription.
