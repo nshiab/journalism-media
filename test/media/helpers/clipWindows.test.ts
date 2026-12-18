@@ -116,6 +116,20 @@ test.each([false, true])(
   },
 );
 
+test.each(["Mr. Jones.", "Dr. Smith.", "U.S. bonds."])(
+  "keeps %s together at a nearby sentence ending",
+  (phrase) => {
+    const [first, second] = phrase.split(" ");
+    const clips = [
+      ...clipWindows(0, 120, 60, [
+        { text: first, start: 59.5, end: 60 },
+        { text: second, start: 60, end: 60.5 },
+      ]),
+    ];
+    expect(clips[0]).toMatchObject({ end: 60.5, transcript: phrase });
+  },
+);
+
 test("preserves transcript order when overlapping words have reversed midpoints", () => {
   const clips = [
     ...clipWindows(0, 120, 60, [
@@ -126,6 +140,17 @@ test("preserves transcript order when overlapping words have reversed midpoints"
   ];
   expect(clips[0].end).toBe(60);
   expect(clips.map((clip) => clip.transcript)).toEqual(["We won.", "Today"]);
+});
+
+test("the last clip includes speech rounded past the recording end", () => {
+  const clips = [
+    ...clipWindows(0, 60, 30, [
+      { text: "We", start: 58, end: 59 },
+      { text: "won.", start: 60.001, end: 60.03 },
+    ]),
+  ];
+  expect(clips.map((clip) => clip.transcript)).toEqual([null, "We won."]);
+  expect(clips.at(-1)?.end).toBe(60);
 });
 
 test("keeps the remainder of an overlapping segment before the next sentence", () => {

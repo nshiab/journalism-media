@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:647](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L647)
+Defined in: [splitMedia.ts:650](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L650)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -38,16 +38,19 @@ Each word normally goes to the clip containing its midpoint. A midpoint
 exactly on a cut goes to the next clip. If overlapping timestamps would
 reverse the words, the library keeps them together in transcript order.
 For Ollama segments, it estimates word spacing within the recording.
-Each transcribed recording gets one `textContent.md` with timestamps
-from the original recording.
+The last clip includes any remaining words, even if the provider rounded
+their timestamps past the end. Each transcribed recording gets one
+`textContent.md` with timestamps from the original recording.
 
 For audio longer than 15 minutes, the library sends roughly ten-minute
 sections to the transcription provider. Each internal boundary gets 15
 seconds of padding on each side. Within these 30 shared seconds the
 transcript switches from the earlier request to the later one only once.
 It prefers a pause shared by both requests, then a shared sentence
-ending, then matching words near the middle. If the requests disagree,
-the transcript can omit words that appear in only one reading. With
+ending, then matching words near the middle. A period alone cannot
+justify switching between conflicting readings. Without a shared pause
+between sentences, the library keeps one version of a disputed passage.
+This can omit words that appear in only one reading. With
 diarization enabled, speaker labels restart in each section. Check
 quotes and figures against the recording.
 

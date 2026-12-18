@@ -70,84 +70,73 @@ function continuation(first: Token[], second: Token[]) {
       if (second[j + 1].start >= final.end) return first.concat(second.slice(j + 1));
     }
   }
-  // Estimates inside long segments can drift. Require a full repeated
-  // phrase before extending a fragment without matching word times.
-  if (!final.unit.segment) return;
-  for (let size = Math.min(first.length, second.length - 1); size >= 2; size--) {
-    const start = first.length - size;
-    if (second[size].start < final.end || first[start].start >= second[size - 1].end) continue;
-    if (second.slice(0, size).every((word, index) => sameWord(word, first[start + index]))) {
-      if (start === 0 || (terminal(first[start - 1]) && first[start - 1].end <= second[0].start))
-        return first.slice(0, start).concat(second);
-      return first.concat(second.slice(size));
-    }
-  }
 }
 
 const maxDrift = 0.75;
+const roundingSeconds = 0.02;
+const pauseSeconds = 0.4;
 
-// A timestamp shift can put an extra word at either edge. In continuous
-// speech, require the entire shared phrase to agree at the proposed offset.
-// Two matching words inside conflicting statements are not enough.
-function aligned(left: Token[], right: Token[], offset: number, from: number, until: number) {
-  // An unmatched prefix of the second request or suffix of the first
-  // should only be discarded near the corresponding edge of the overlap.
-  if (offset < 0 && right[-offset - 1].start > from + maxDrift) return false;
-  const extra = left[right.length + offset];
-  if (extra && extra.end < until - maxDrift) return false;
-  for (let i = Math.max(0, offset); i < left.length && i - offset < right.length; i++) {
-    if (!sameWord(left[i], right[i - offset])) return false;
+type Match = { leftStart: number; rightStart: number; length: number };
+
+// Match the longest common prefix or suffix after allowing for clipped
+// words at the edges. An isolated match between two disagreements can
+// combine statements that neither request made.
+function alignment(left: Token[], right: Token[], start: number, end: number) {
+  let best: Match | undefined;
+  let longest = 1;
+  for (let offset = 2 - right.length; offset <= left.length - 2; offset++) {
+    const first = Math.max(0, offset);
+    const last = Math.min(left.length, right.length + offset);
+    if (last - first <= longest) continue;
+    // Unmatched words can fall just beyond the other request's timestamps.
+    if (offset < 0 && right[-offset - 1].start > start + maxDrift) continue;
+    if (left[last] && left[last].end < end - maxDrift) continue;
+    let from = first;
+    for (let until = first; until <= last; until++) {
+      if (until < last && sameWord(left[until], right[until - offset])) continue;
+      if (
+        (from === first || until === last) &&
+        until - from > longest &&
+        left[from].start <= right[until - offset - 1].end &&
+        right[from - offset].start <= left[until - 1].end
+      ) {
+        best = { leftStart: from, rightStart: from - offset, length: until - from };
+        longest = until - from;
+      }
+      from = until + 1;
+    }
   }
-  return true;
+  return best;
 }
 
-// Each candidate keeps a prefix of the first request and a suffix of the
-// second. Never go back to the first request once the speaker labels change.
-function transition(
-  left: Token[],
-  right: Token[],
-  from: number,
-  until: number,
-  identical: boolean,
-) {
-  const midpoint = (from + until) / 2;
-  let best: { i: number; j: number; rank: number; distance: number } | undefined;
-  const offsets = new Map<number, boolean>();
-  for (let i = 0; i + 1 < left.length; i++) {
-    const a = left[i];
-    const nextLeft = left[i + 1];
-    for (let j = 0; j + 1 < right.length; j++) {
-      const b = right[j];
-      const nextRight = right[j + 1];
-      if (identical && i !== j) continue;
-      const onsetDifference = Math.abs(nextLeft.start - nextRight.start);
-      if (onsetDifference > maxDrift) continue;
-      const phrase = i > 0 && j > 0 && sameWord(a, b) && sameWord(left[i - 1], right[j - 1]);
+function transition(left: Token[], right: Token[], midpoint: number, match?: Match) {
+  let best: { leftEnd: number; rightEnd: number; rank: number; distance: number } | undefined;
+  for (let i = 1; i < left.length; i++) {
+    const a = left[i - 1];
+    for (let j = 1; j < right.length; j++) {
+      const b = right[j - 1];
+      if (Math.abs(left[i].start - right[j].start) > maxDrift) continue;
+      const before = Math.max(a.end, b.end);
+      const after = Math.min(left[i].start, right[j].start);
+      const pause = after - before >= pauseSeconds;
       const sentence = terminal(a) && terminal(b);
-      if (!phrase && !sentence) continue;
-      // Some responses include trailing silence in the word's duration.
-      // A matching next word at the same time can confirm the boundary.
-      if (
-        Math.abs(a.end - b.end) > maxDrift &&
-        !(onsetDifference <= 0.2 && sameWord(nextLeft, nextRight))
-      )
-        continue;
-      const start = Math.max(a.end, b.end);
-      const end = Math.min(nextLeft.start, nextRight.start);
-      const pause = end - start >= 0.4;
-      // When the readings disagree, only trust a gap between two sentences
-      // with the next speech starting at the same time in both requests.
-      if (!phrase && !(pause && onsetDifference <= 0.4)) continue;
-      if (!sentence || a.end > nextRight.start) {
-        const offset = i - j;
-        if (!offsets.has(offset)) offsets.set(offset, aligned(left, right, offset, from, until));
-        if (!phrase || !offsets.get(offset)) continue;
+      // A pause or sentence ending needs one matching word on each side.
+      // In continuous speech require two on each side.
+      const margin = pause || sentence ? 1 : 2;
+      const agreed =
+        match &&
+        i - match.leftStart === j - match.rightStart &&
+        i >= match.leftStart + margin &&
+        i <= match.leftStart + match.length - margin;
+      if (!agreed) {
+        // Outside the match only trust a shared silence between sentences.
+        if (!pause || !sentence || Math.abs(a.end - b.end) > maxDrift) continue;
       }
       const rank = pause ? 0 : sentence ? 1 : 2;
-      const time = pause ? (start + end) / 2 : (a.end + b.end) / 2;
+      const time = pause ? (before + after) / 2 : (a.end + b.end) / 2;
       const distance = Math.abs(time - midpoint);
       if (!best || rank < best.rank || (rank === best.rank && distance < best.distance))
-        best = { i, j, rank, distance };
+        best = { leftEnd: i, rightEnd: j, rank, distance };
     }
   }
   return best;
@@ -159,15 +148,27 @@ function reconcile(left: Token[], right: Token[], start: number, end: number) {
   // Adjacent speech, including repeats, can overlap by a few milliseconds.
   if (
     final.start < right[0].start &&
-    final.end - right[0].start <= 0.02 &&
+    final.end - right[0].start <= roundingSeconds &&
     !spellingVariant(final, right[0])
   )
     return left.concat(right);
 
-  const identical = left.length === right.length && left.every((a, i) => sameWord(a, right[i]));
-  const cut = transition(left, right, start, end, identical);
-  if (cut) return left.slice(0, cut.i + 1).concat(right.slice(cut.j + 1));
-  if (!identical) {
+  const match = alignment(left, right, start, end);
+  const cut = transition(left, right, (start + end) / 2, match);
+  if (cut) return left.slice(0, cut.leftEnd).concat(right.slice(cut.rightEnd));
+  if (match) {
+    // A request can end mid-phrase. For imprecise segment times, keep
+    // the overlap intact and append only the continuation.
+    const { leftStart, rightStart, length } = match;
+    if (rightStart === 0 && leftStart + length === left.length && length < right.length) {
+      if (
+        leftStart === 0 ||
+        (terminal(left[leftStart - 1]) && left[leftStart - 1].end <= right[0].start)
+      )
+        return left.slice(0, leftStart).concat(right);
+      if (right[length].start >= final.end) return left.concat(right.slice(length));
+    }
+  } else {
     const joined = continuation(left, right);
     if (joined) return joined;
   }
@@ -196,11 +197,12 @@ export default function joinWindow(
   const left = tokens(timeline.splice(from));
   const right = tokens(next.slice(0, until));
   // A provider segment can span an entire request. Preserve everything
-  // outside the shared audio regardless of the reading selected inside it.
+  // outside the shared audio, including words that only touch either edge.
+  // A point timestamp at the edge can appear in both requests.
   let head = 0;
-  while (head < left.length && left[head].end < start) head++;
+  while (head < left.length && left[head].start < start && left[head].end <= start) head++;
   let tail = right.length;
-  while (tail && right[tail - 1].start > previousEnd) tail--;
+  while (tail && right[tail - 1].end > previousEnd && right[tail - 1].start >= previousEnd) tail--;
   const shared = reconcile(left.slice(head), right.slice(0, tail), start, previousEnd);
   const merged = left.slice(0, head).concat(shared, right.slice(tail));
 

@@ -34,12 +34,23 @@ test.each([
   ["I support the bill.", "I oppose the measure.", 599.4],
   ["We supported Mr. Adams.", "They opposed Mr. Baker.", 599.1],
   ["They bought U.S. dollars.", "We sold U.S. bonds.", 599.1],
+  ["We never spoke to Mr. Jones.", "We often spoke to Mr. Smith.", 599],
+  ["We never paid Dr. Smith.", "We always paid Dr. Jones.", 599],
+  ["They invested in U.S. bonds.", "We traded in U.S. dollars.", 599],
 ])("takes one complete reading of %s or %s", (a, b, start) => {
   const left = timed(1, a, start);
   expect([a, b]).toContain(merge(left, timed(2, b, start)));
   expect(new Set(left.map((unit) => unit.section)).size).toBe(1);
   expect([a, b]).toContain(
     merge([segment(1, a, start, start + 2)], [segment(2, b, start, start + 2)]),
+  );
+});
+
+test("a pause after a title cannot attach a disputed surname to a different statement", () => {
+  const left = [...timed(1, "We never spoke to Mr.", 598, 0.25), word(1, "Jones.", 600)];
+  const right = [...timed(2, "We often spoke to Mr.", 598, 0.25), word(2, "Smith.", 600)];
+  expect(["We never spoke to Mr. Jones.", "We often spoke to Mr. Smith."]).toContain(
+    merge(left, right),
   );
 });
 
@@ -78,6 +89,38 @@ test("a shared pause takes precedence over a sentence ending at the midpoint", (
   const left = reading(1);
   expect(merge(left, reading(2))).toBe("We waited for the final count. It passed.");
   expect(left.map((unit) => unit.section)).toEqual([1, 1, 2, 2, 2, 2, 2, 2]);
+});
+
+test("a shared pause can follow the first word", () => {
+  const reading = (section: number) => [
+    word(section, "Well", 598, 598.25),
+    ...timed(section, "we won. Next.", 599.5, 0.25),
+  ];
+  const left = reading(1);
+  expect(merge(left, reading(2))).toBe("Well we won. Next.");
+  expect(left.map((unit) => unit.section)).toEqual([1, 2, 2, 2]);
+});
+
+test("a one-word sentence can end at the transition", () => {
+  const text = "Yes. We won today";
+  const left = timed(1, text, 598, 0.25);
+  expect(merge(left, timed(2, text, 598, 0.25))).toBe(text);
+  expect(left.map((unit) => unit.section)).toEqual([1, 2, 2, 2]);
+});
+
+test("matching a repeated sentence keeps both occurrences when one request continues", () => {
+  const text = "I did. I did. We agreed.";
+  const left = timed(1, text, 599.25, 0.25);
+  const right = [...timed(2, text, 599.25, 0.25), word(2, "Yesterday.", 610)];
+  expect(merge(left, right)).toBe(`${text} Yesterday.`);
+});
+
+test("words touching the overlap from outside stay in their original sections", () => {
+  const left = [word(1, "Well", 584.75, 585), ...timed(1, "we won.", 598, 0.25)];
+  const right = [...timed(2, "we won.", 598.25, 0.25), word(2, "Next.", 615)];
+  expect(merge(left, right)).toBe("Well we won. Next.");
+  expect(left[0].section).toBe(1);
+  expect(left.at(-1)?.section).toBe(2);
 });
 
 test("a shared sentence ending takes precedence over matching words at the midpoint", () => {
@@ -128,6 +171,13 @@ test("a shared phrase alone cannot justify dropping the beginning or end of spee
   const full = "never told me to leave at five";
   expect(merge(timed(1, "told me to leave at five", 598.25), timed(2, full, 598))).toBe(full);
   expect(merge(timed(1, full, 598), timed(2, "never told me to leave", 598))).toBe(full);
+});
+
+test("a disagreement at the start does not duplicate the last word across a shifted cut", () => {
+  const left = timed(1, "They said we could leave at noon today", 10, 0.25);
+  const right = timed(2, "They thought we could leave at noon today", 10.3, 0.25);
+  joinWindow(left, right, 10, 12);
+  expect(left.map((unit) => unit.text).join(" ")).toBe("They said we could leave at noon today");
 });
 
 test("keeps the sentences around a shared final sentence", () => {

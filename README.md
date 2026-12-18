@@ -38,9 +38,10 @@ at 72 seconds, the next clip starts there. On recordings longer than 15
 minutes, temporary transcription requests extend 15 seconds on each side
 of a section boundary. At 10:00, both requests include 9:45 through 10:15.
 The transcript switches from the first request to the second only once.
-It prefers a pause both requests heard, then a shared sentence ending,
-then matching words near the middle. Speaker numbers restart in each
-section. The same number can refer to different people across sections.
+It prefers a shared pause, then a shared sentence ending, then matching
+words near the middle. When the requests disagree, the library keeps
+one reading unless both report a pause between sentences. Speaker numbers
+restart in each section. The same number can refer to different people across sections.
 Check important quotes and figures against the recording. The final clips
 remain consecutive.
 

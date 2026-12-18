@@ -3,7 +3,10 @@ import type { TimedText } from "./transcribe.ts";
 const tokenizer = new Intl.Segmenter(undefined, { granularity: "word" });
 
 export function endsSentence(text: string) {
-  return /[\p{Sentence_Terminal}…][\p{Pe}\p{Pf}"']*$/u.test(text.trimEnd());
+  const trimmed = text.trimEnd();
+  // A title or initialism is weak evidence for a sentence break.
+  if (/(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|(?:\p{L}\.)+\p{L})\.$/iu.test(trimmed)) return false;
+  return /[\p{Sentence_Terminal}…][\p{Pe}\p{Pf}"']*$/u.test(trimmed);
 }
 
 export function words(text: string) {

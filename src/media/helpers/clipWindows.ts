@@ -51,7 +51,8 @@ export default function* clipWindows(
       textIndex = Math.max(textIndex, timingIndex);
       let through = textIndex - 1;
       let limit = 0;
-      for (let i = textIndex; i < speech.length && speech[i].start <= end; i++) {
+      // The final clip owns all remaining text, including rounded timestamps.
+      for (let i = textIndex; i < speech.length && (end === last || speech[i].start <= end); i++) {
         const size = segmentOffset(speech[i], end, first, last);
         if (size > 0) {
           through = i;
