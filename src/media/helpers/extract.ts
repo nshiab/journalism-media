@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { type extractionOptions, type Metrics, recordUsage } from "./mediaAI.ts";
+import retry from "./retry.ts";
 
 const prompt = `Extract all visible text and tables from this PDF or image in reading order.
 Preserve the original language, spelling, punctuation, headings, paragraphs, lists and footnotes.
@@ -62,54 +63,53 @@ export default async function createExtractor(
     label: string,
     usage: Metrics,
   ) {
-    const request = {
-      model,
-      cache,
-      schemaJson,
-      files: [{ path, type }],
-      processResponse(value: unknown) {
-        const { text } = response.parse(value);
-        return text?.trim() || null;
+    const { value: result, error } = await retry(
+      options,
+      label,
+      verbose,
+      usage,
+      metrics,
+      async (onDispatch) => {
+        const request = {
+          model,
+          cache,
+          schemaJson,
+          files: [{ path, type }],
+          processResponse(value: unknown) {
+            const { text } = response.parse(value);
+            return text?.trim() || null;
+          },
+          beforeRequest() {
+            onDispatch();
+            if (verbose) console.log(`${label} — Extracting with ${name}`);
+          },
+        };
+        return provider === "ollama"
+          ? ai.askOllama(prompt, request)
+          : ai.askGemini(prompt, { ...request, ...gemini });
       },
-      beforeRequest() {
-        usage.totalRequests++;
-        if (metrics) metrics.totalRequests++;
-        if (verbose) console.log(`${label} — Extracting with ${name}`);
-      },
-    };
-    try {
-      const result =
-        provider === "ollama"
-          ? await ai.askOllama(prompt, request)
-          : await ai.askGemini(prompt, { ...request, ...gemini });
-      recordUsage(result, usage, metrics);
-      if (verbose) {
-        const status = result.fromCache ? "Extraction loaded from cache" : "Extracted";
-        console.log(`${label} — ${status}`, {
-          model: result.model,
-          fromCache: result.fromCache,
-          durationMs: result.durationMs,
-          cacheDurationMs: result.cacheDurationMs,
-          promptTokenCount: result.promptTokenCount,
-          outputTokenCount: result.outputTokenCount,
-          estimatedCost: "estimatedCost" in result ? result.estimatedCost : null,
-        });
-      }
-      return result.response;
-    } catch (cause) {
-      if (metrics) metrics.totalErrors++;
-      if (verbose) console.log(`${label} — Extraction failed`);
-      throw new Error(
-        `Extraction failed for ${label}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause },
-      );
+    );
+    if (error !== null) return { textContent: null, error };
+    recordUsage(result, usage, metrics);
+    if (verbose) {
+      const status = result.fromCache ? "Extraction loaded from cache" : "Extracted";
+      console.log(`${label} — ${status}`, {
+        model: result.model,
+        fromCache: result.fromCache,
+        durationMs: result.durationMs,
+        cacheDurationMs: result.cacheDurationMs,
+        promptTokenCount: result.promptTokenCount,
+        outputTokenCount: result.outputTokenCount,
+        estimatedCost: "estimatedCost" in result ? result.estimatedCost : null,
+      });
     }
+    return { textContent: result.response, error: null };
   };
 }
 
 export type Extractor = Awaited<ReturnType<typeof createExtractor>>;
 
-// A failure stops the queue. Wait for active readers before removing temporary files.
+// Fatal errors stop the queue. Wait for active readers before removing temporary files.
 export async function mapLimited<T, R>(
   items: T[],
   limit: number,

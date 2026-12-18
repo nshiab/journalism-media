@@ -11,7 +11,10 @@ const provider = vi.hoisted(() =>
 );
 vi.mock("@nshiab/journalism-ai", () => ({ transcribeGemini: provider }));
 
-afterEach(() => provider.mockReset());
+afterEach(() => {
+  provider.mockReset();
+  vi.restoreAllMocks();
+});
 
 function response(text: string, id = 1) {
   return {
@@ -85,6 +88,8 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     totalRequests: 0,
     totalCacheHits: 0,
     totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
     totalUncachedCost: 0,
   });
   expect(provider).toHaveBeenCalledTimes(4);
@@ -92,6 +97,8 @@ test("one rolling limit spans sections and files, preserving source order", asyn
     totalRequests: 2,
     totalCacheHits: 0,
     totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
     totalInputTokens: 300,
     totalOutputTokens: 3,
     totalCost: 0.75,
@@ -106,7 +113,83 @@ test("one rolling limit spans sections and files, preserving source order", asyn
   expect(existsSync(provider.mock.calls[3][0])).toBe(true);
 }, 10000);
 
-test("stops queued requests, drains active work and removes temporary audio on failure", async () => {
+test("retries within the pool and reuses completed sections when repairing a failed recording", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const first = Promise.withResolvers<void>();
+  let second = "";
+  const attempts: string[] = [];
+  provider.mockImplementation(async (path, { beforeRequest }) => {
+    beforeRequest();
+    expect(existsSync(path)).toBe(true);
+    attempts.push(path);
+    if (attempts.length === 1) {
+      await first.promise;
+      return response("Opening.");
+    }
+    if (attempts.length === 2) second = path;
+    if (path === second) throw new Error("HTTP 503");
+    first.resolve();
+    return response("Later.");
+  });
+  const sources = await longRecording();
+  const metrics = {};
+  const run = () =>
+    splitMedia(sources, "recovery", {
+      transcription: { concurrency: 2, apiKey: "test", cache: false, retry: 1 },
+      audio: { seconds: 300, overlap: 0, tolerance: 0 },
+      metrics,
+    });
+  const failed = await run();
+  expect(attempts).toHaveLength(5);
+  expect(attempts[2]).toBe(second);
+  expect(existsSync(dirname(second))).toBe(false);
+  expect(failed[0]).toMatchObject({ textContent: "Opening.", error: null });
+  expect(failed[3].error).toMatch(/Section 2.*597.5–1200s.*2 attempts/);
+  expect(failed.at(-1)?.error).toBeNull();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/a.wav.*Section 2.*597.5–1200s/));
+  const directory = "recovery/a.wav";
+  const markdown = directory + "/textContent.md";
+  expect(await readFile(markdown, "utf8")).toContain("Transcription failed for Section 2");
+  expect(await readdir(directory)).toContain("partial-transcript.json");
+  expect(metrics).toMatchObject({
+    totalRequests: 5,
+    totalRetries: 1,
+    totalErrors: 2,
+    totalFailures: 1,
+  });
+  expect(JSON.parse(await readFile(directory + "/metrics.json", "utf8"))).toMatchObject({
+    totalRequests: 3,
+    totalErrors: 2,
+    totalRetries: 1,
+    totalFailures: 1,
+    totalUncachedCost: 0.25,
+  });
+  const recovered = await run();
+  expect(attempts).toHaveLength(6);
+  expect(JSON.parse(await readFile(directory + "/metrics.json", "utf8"))).toMatchObject({
+    totalRequests: 1,
+    totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
+    totalCost: 0.5,
+    totalUncachedCost: 0.25,
+  });
+  expect(recovered.every((row) => row.error === null)).toBe(true);
+  expect(recovered[0].textContent).toBe("Opening.");
+  expect(recovered[2].textContent).toBe("Later.");
+  expect(await readFile(markdown, "utf8")).not.toContain("Transcription failed");
+  expect(await readdir(directory)).not.toContain("partial-transcript.json");
+  expect(warn).toHaveBeenCalledOnce();
+  expect(metrics).toMatchObject({
+    totalRequests: 6,
+    totalRetries: 1,
+    totalErrors: 2,
+    totalFailures: 1,
+  });
+}, 10000);
+
+test("fatal setup errors stop the queue, drain active work and remove temporary audio", async () => {
   const second = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let settled = false;

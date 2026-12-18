@@ -6,7 +6,12 @@ function timestamp(seconds: number) {
     .join(":");
 }
 
-export default function formatTranscription({ units, sections, diarization }: Transcript) {
+export default function formatTranscription({
+  units,
+  sections,
+  diarization,
+  failures,
+}: Transcript) {
   const blocks: string[] = [];
   let i = 0;
   for (let section = 1; section <= sections; section++) {
@@ -18,6 +23,11 @@ export default function formatTranscription({ units, sections, diarization }: Tr
               "\n\nSpeaker labels apply only to this section. The same label may refer to a different person in another section."
           : heading,
       );
+    }
+    const failure = failures.find((item) => item.section === section);
+    if (failure) {
+      blocks.push(`> Transcription failed for ${failure.error}`);
+      continue;
     }
     const speakers = new Map<string, number>();
     while (i < units.length && units[i].section === section) {

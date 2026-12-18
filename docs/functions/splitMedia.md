@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:504](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L504)
+Defined in: [splitMedia.ts:634](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L634)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -16,7 +16,7 @@ For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 
 Each folder includes `metadata.json` with the returned rows and `metrics.json`
 with the source's AI usage. Completed folders are reused by default.
-Use a fresh folder if inputs or settings change or saved rows lack `textContent`.
+Use a fresh folder if inputs, model settings or the metadata format change.
 
 MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
@@ -37,6 +37,26 @@ in each section. Check quotes and speaker identities against the recording.
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
 headings for PDFs. Check quotations and figures against the original.
+
+Both operations retry timeouts, rate limits and temporary service errors
+twice by default. Each retry holds its concurrency slot and waits for
+Retry-After when available, otherwise using exponential backoff with jitter.
+Set `retry: 0` to disable retries or supply a synchronous or asynchronous
+`retryCheck(error)` to decide which request errors to retry. A retry can
+incur another charge if the provider processed a request before a timeout.
+
+If a request still fails, processing continues. Check `row.error` before
+using the text. Every clip overlapping a failed section carries its error
+and may still contain speech from successful sections. One final warning
+lists unresolved failures with paths relative to the working directory,
+even when `verbose` is false. Invalid configuration, authentication failures,
+local file errors and exceptions from `retryCheck` still reject the call.
+
+Rerun with the same inputs, settings and output folder to retry only failed
+requests. Successful PDF parts are restored from metadata. For recordings
+with both successful and failed sections, `partial-transcript.json` stores
+timed speech until recovery. Repairing a recording can shift clip boundaries.
+This reuse works even with the AI response cache disabled.
 
 ## Parameters
 
@@ -82,7 +102,7 @@ Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds 
 
 #### extraction?
 
-`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `location?`: `string`; `model?`: `string`; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `retry?`: `number`; `retryCheck?`: (`error`) => `boolean` \| `Promise`\<`boolean`\>; `vertex?`: `boolean`; \}
 
 Off by default. Set to `true` to use environment
 settings, or pass an object with these options.
@@ -92,16 +112,22 @@ settings, or pass an object with these options.
 - Gemini accepts the same `apiKey`, `vertex`, `project`, `location` and
   `credentials` settings as transcription.
 - `concurrency` limits simultaneous requests for images or PDF parts (default 1).
+- `retry` sets additional attempts per image or PDF part (default 2).
+  `retryCheck` overrides the default check for temporary errors.
 - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI cache.
 
 #### metrics?
 
-\{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalUncachedCost?`: `number`; \}
+\{ `totalCacheHits?`: `number`; `totalCost?`: `number`; `totalDurationMs?`: `number`; `totalErrors?`: `number`; `totalFailures?`: `number`; `totalInputTokens?`: `number`; `totalOutputTokens?`: `number`; `totalRequests?`: `number`; `totalRetries?`: `number`; `totalUncachedCost?`: `number`; \}
 
 Pass `{}` to collect totals or reuse an object across calls.
 Restored folders add the saved tokens, estimated cost and request duration
-once per source. Missing `metrics.json` adds no usage. Failed requests can
-still incur charges.
+once per source. Missing `metrics.json` adds no usage. `totalRequests` counts
+dispatched provider calls including `totalRetries`, excluding cache hits.
+Any SDK-internal retries stay within the same provider call. `totalErrors`
+counts failed attempts, even when a retry succeeds. `totalFailures` counts
+unresolved requests once per part or section in this run. Failed requests
+can still incur charges that the provider does not report in the totals.
 
 #### metrics.totalCacheHits?
 
@@ -119,13 +145,19 @@ Estimated cost in USD, including cached responses.
 
 `number`
 
-Sum of original request durations in milliseconds, including cached responses. Concurrent requests can overlap.
+Sum of request durations in milliseconds, including failed attempts and cached responses. Excludes retry delays. Concurrent requests can overlap.
 
 #### metrics.totalErrors?
 
 `number`
 
-Failed transcription or extraction requests.
+Failed attempts, including those that later recovered.
+
+#### metrics.totalFailures?
+
+`number`
+
+PDF parts, images or recording sections that failed after the final attempt.
 
 #### metrics.totalInputTokens?
 
@@ -144,6 +176,12 @@ Reported output tokens, including cached responses.
 `number`
 
 Provider requests, including failed attempts.
+
+#### metrics.totalRetries?
+
+`number`
+
+Additional provider requests dispatched after a failure, included in totalRequests.
 
 #### metrics.totalUncachedCost?
 
@@ -168,7 +206,8 @@ Pages per part. Defaults to 1.
 `boolean`
 
 Defaults to `true`. Restore saved rows with their
-original settings. Missing metadata, parts or generated Markdown cause
+original settings. With the corresponding AI option enabled, retry failed
+parts and sections. Missing metadata, parts or generated Markdown can cause
 that source to be reprocessed, which can incur charges.
 To repair AI-generated output, enable the original transcription or extraction
 option. Invalid metadata throws. Set to `false` to reject existing source folders
@@ -185,7 +224,7 @@ whole paragraphs. Parts are trimmed. Blank files produce no parts.
 
 #### transcription?
 
-`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `diarization?`: `boolean`; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `vertex?`: `boolean`; \}
+`boolean` \| \{ `apiKey?`: `string`; `cache?`: `boolean`; `concurrency?`: `number`; `credentials?`: `string` \| \{ `email`: `string`; `privateKey`: `string`; \}; `diarization?`: `boolean`; `location?`: `string`; `model?`: `string`; `ollama?`: \{ `headers?`: \{\[`key`: `string`\]: `string`; \}; `host`: `string`; \}; `project?`: `string`; `provider?`: `"gemini"` \| `"ollama"`; `retry?`: `number`; `retryCheck?`: (`error`) => `boolean` \| `Promise`\<`boolean`\>; `vertex?`: `boolean`; \}
 
 Off by default. Set to `true` to use environment
 settings, or pass an object with these options.
@@ -199,6 +238,8 @@ settings, or pass an object with these options.
   speaker labels. Ollama does not support speaker labels.
 - `ollama` sets a custom server with `host` and optional `headers`.
 - `concurrency` limits simultaneous requests across files and sections (default 1).
+- `retry` sets additional attempts per section (default 2). `retryCheck` overrides
+  the default check for temporary errors.
 - `cache` defaults to `true`. Set it to `false` to bypass the Journalism AI
   cache in `.journalism-cache`. This does not disable folder reuse.
 
@@ -206,7 +247,7 @@ settings, or pass an object with these options.
 
 `boolean`
 
-Log progress, request details and part counts without
+Log progress, retry attempts, delays and part counts without
 generated text or credentials. Defaults to `false`.
 
 #### video?
@@ -242,7 +283,8 @@ Rows sorted by source path, then part number. Each has absolute
 and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
 count. `textContent` contains the trimmed segment for TXT and MD files, plain
 speech for transcribed clips or extracted Markdown for images and PDF parts.
-It is `null` when no text is available.
+It is `null` when no text is available. `error` contains a message for
+incomplete AI results and is `null` otherwise.
 
 ## Examples
 
@@ -286,7 +328,7 @@ import { splitMedia } from "@nshiab/journalism-media";
 
 // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
 const pages = await splitMedia("report.pdf", "parts", {
-  extraction: { provider: "gemini", vertex: true, concurrency: 3 },
+  extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
 });
-console.log(pages[0]?.textContent);
+console.table(pages.filter((page) => page.error));
 ```

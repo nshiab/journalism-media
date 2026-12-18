@@ -107,14 +107,9 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     return Response.json({ task: "transcribe", duration: 602.5, text, segments });
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const metrics = { totalDurationMs: 0 };
   const options = { transcription: true, verbose: true, metrics };
-  // Retry a failed second window without retranscribing or writing the first one.
-  await expect(splitMedia("long.wav", "audio", options)).rejects.toThrow(/503/);
-  expect(lengths).toEqual([602.5, 602.5]);
-  expect(await readdir("audio")).toEqual([]);
-  expect(log).toHaveBeenLastCalledWith("long.wav — Section 2 of 2 — Transcription failed");
-  log.mockClear();
   const rows = await splitMedia("long.wav", "audio", options);
   const details = {
     model: "test-model",
@@ -122,31 +117,25 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     durationMs: numericValue,
     segmentCount: 2,
   };
-  expect(log.mock.calls.slice(0, 9)).toEqual([
-    ["Found 1 source file."],
-    ["Transcription enabled (Ollama)."],
-    ["long.wav — Preparing audio"],
-    [
-      "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 5s overlap. Up to 2 transcription requests.",
-    ],
-    [
-      "long.wav — Section 1 of 2 — Transcript loaded from cache",
-      { ...details, fromCache: true, cacheDurationMs: numericValue },
-    ],
-    ["long.wav — Section 2 of 2 — Transcribing with Ollama"],
-    [
-      "long.wav — Section 2 of 2 — Transcribed",
-      { ...details, fromCache: false, cacheDurationMs: null },
-    ],
-    ["Transcription complete. 1 Ollama request, 1 cache hit."],
-    ["[File 1 of 1] long.wav — Splitting"],
-  ]);
+  expect(log).toHaveBeenCalledWith(
+    "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 5s overlap.",
+  );
+  expect(log).toHaveBeenCalledWith("long.wav — Section 2 of 2 — Transcribed", {
+    ...details,
+    fromCache: false,
+    cacheDurationMs: null,
+  });
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/long.wav.*Section 2.*retry/i));
+  expect(log).toHaveBeenCalledWith("Transcription complete. 3 Ollama requests, 0 cache hits.");
+  expect(warn).not.toHaveBeenCalled();
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing/);
   expect(lengths).toEqual([602.5, 602.5, 602.5]);
   expect(metrics).toEqual({
     totalRequests: 3,
-    totalCacheHits: 1,
+    totalCacheHits: 0,
     totalErrors: 1,
+    totalRetries: 1,
+    totalFailures: 0,
     totalDurationMs: numericValue,
     totalInputTokens: 0,
     totalOutputTokens: 0,
@@ -182,7 +171,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
       totalErrors: z.number(),
     })
     .parse(JSON.parse(await readFile("audio/long.wav/metrics.json", "utf8")));
-  expect(usage).toMatchObject({ totalRequests: 1, totalCacheHits: 1, totalErrors: 0 });
+  expect(usage).toMatchObject({ totalRequests: 3, totalCacheHits: 0, totalErrors: 1 });
   expect(metrics).toEqual({
     ...previous,
     totalDurationMs: previous.totalDurationMs + usage.totalDurationMs,
@@ -222,13 +211,18 @@ test.each(["tone.mp3", "blue.mp4"])(
       return new Response("Model rejected this recording", { status: 400 });
     });
     vi.stubGlobal("fetch", fetch);
-    await expect(
-      splitMedia(path, "unsupported", {
-        transcription: { provider: "ollama", model: "test-model" },
-      }),
-    ).rejects.toThrow(/400.*Model rejected this recording/);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const rows = await splitMedia(path, "unsupported", {
+      transcription: { provider: "ollama", model: "test-model" },
+    });
     expect(fetch).toHaveBeenCalledOnce();
-    expect(await readdir("unsupported")).toEqual([]);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.error).toMatch(/Section 1.*HTTP 400.*1 attempt/);
+      expect(row.textContent).toBeNull();
+    }
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(name));
   },
 );
 
@@ -326,6 +320,8 @@ test("distinguishes one transcription request from five video clips and a text f
     totalRequests: 5,
     totalCacheHits: 1,
     totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
     totalInputTokens: 6050,
     totalOutputTokens: 4,
     totalCost: totalCost * 2,
@@ -337,6 +333,8 @@ test("distinguishes one transcription request from five video clips and a text f
     totalRequests: 0,
     totalCacheHits: 0,
     totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
     totalInputTokens: 3025,
     totalOutputTokens: 2,
     totalCost,
@@ -390,6 +388,8 @@ test("metrics accumulate concurrent requests without verbose logging", async () 
     totalRequests: 2,
     totalCacheHits: 0,
     totalErrors: 0,
+    totalRetries: 0,
+    totalFailures: 0,
     totalInputTokens: 100,
     totalOutputTokens: 0,
     totalCost: 0,
@@ -555,24 +555,66 @@ test("keeps both sides of a shared phrase across long Ollama segments", async ()
   ).toBe("Today we heard details. One two three four then more news.");
 });
 
-test("rejects an Ollama response reporting only a fraction of the audio", async () => {
+test("marks incomplete Ollama transcriptions and recovers even with a cached short response", async () => {
   await longRecording(123);
   const segment = { text: "Hello.", start: 0, end: 1 };
-  vi.stubGlobal("fetch", async () =>
-    Response.json({
-      task: "transcribe",
-      duration: 30,
-      text: segment.text,
-      segments: [segment],
-    }),
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let duration = 30;
+  const fetch = vi.fn(async () =>
+    Response.json({ task: "transcribe", duration, text: segment.text, segments: [segment] }),
   );
-  const metrics = { totalErrors: 0 };
-  await expect(
+  vi.stubGlobal("fetch", fetch);
+  const metrics = {};
+  const run = () =>
     splitMedia("long.wav", "short-response", {
-      transcription: { provider: "ollama", model: "test", cache: false },
+      transcription: { provider: "ollama", model: "test" },
       metrics,
-    }),
-  ).rejects.toThrow(/Incomplete Ollama transcription.*30s of 123s/);
-  expect(metrics.totalErrors).toBe(1);
-  expect(await readdir("short-response")).toEqual([]);
+    });
+  const failed = await run();
+  expect(failed[0].error).toMatch(/Incomplete Ollama transcription/);
+  expect(metrics).toMatchObject({ totalRequests: 1, totalErrors: 1, totalFailures: 1 });
+  expect(warn).toHaveBeenCalledOnce();
+  duration = 123;
+  const recovered = await run();
+  expect(recovered[0]).toMatchObject({ error: null, textContent: "Hello." });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(warn).toHaveBeenCalledOnce();
+});
+
+test("an empty Ollama section leaves other sections available for repair", async () => {
+  await longRecording(1800);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const replies = ["Opening.", "", "Closing.", "Middle."];
+  const fetch = vi.fn(async () => {
+    const text = replies.shift();
+    return Response.json({
+      task: "transcribe",
+      duration: fetch.mock.calls.length % 2 === 0 ? 605 : 602.5,
+      text,
+      segments: text ? [{ text, start: 15, end: 16 }] : [],
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const run = () =>
+    splitMedia("long.wav", "empty-section", {
+      transcription: { provider: "ollama", model: "test", cache: false },
+      audio: { seconds: 300, overlap: 0, tolerance: 0 },
+    });
+  const rows = await run();
+  expect(rows[0]).toMatchObject({ textContent: "Opening.", error: null });
+  expect(rows[2].error).toMatch(/Section 2.*1 attempt/);
+  expect(rows[4].textContent).toBe("Closing.");
+  expect(rows[5].error).toBeNull();
+  expect(warn).toHaveBeenCalledOnce();
+  // Simulate an interrupted publish. Preserve the saved sections without metadata.
+  await rm("empty-section/long.wav/metadata.json");
+  const repaired = await run();
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(repaired.flatMap((row) => row.textContent ?? [])).toEqual([
+    "Opening.",
+    "Middle.",
+    "Closing.",
+  ]);
+  expect(repaired.every((row) => row.error === null)).toBe(true);
+  expect(warn).toHaveBeenCalledOnce();
 });

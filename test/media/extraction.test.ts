@@ -23,6 +23,7 @@ const requestSchema = z.object({
 beforeEach(() => vi.stubGlobal("fetch", fetch));
 afterEach(() => {
   fetch.mockReset();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -57,6 +58,7 @@ test("images keep their filenames and bytes with extraction off", async () => {
       words: null,
       pageStart: null,
       textContent: null,
+      error: null,
     });
     expect(await readFile(row.path, "utf8")).toBe(name);
   }
@@ -180,8 +182,9 @@ test("Ollama receives local image bytes, handles blank images and shares the lim
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-test("Ollama receives PDF parts, reports its own errors and skips restored outputs", async () => {
+test("Ollama rejects individual PDF parts without retrying or stopping the queue", async () => {
   await report("report.pdf");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const extraction = { provider: "ollama", model: "vision" } satisfies NonNullable<
     Parameters<typeof splitMedia>[2]
   >["extraction"];
@@ -197,32 +200,164 @@ test("Ollama receives PDF parts, reports its own errors and skips restored outpu
     expect(part.getPageCount()).toBe(1);
     return Response.json({ error: "Model rejected this PDF" }, { status: 400 });
   });
-  await expect(splitMedia("report.pdf", "reports", { extraction, metrics })).rejects.toThrow(
-    /report.pdf.*Page 1.*Model rejected this PDF/,
-  );
-  expect(metrics).toMatchObject({ totalRequests: 1, totalErrors: 1 });
-  expect(await readdir("reports")).toEqual([]);
-  const saved = await splitMedia("report.pdf", "reports");
-  expect(await splitMedia("report.pdf", "reports", { extraction })).toEqual(saved);
-  expect(fetch).toHaveBeenCalledOnce();
+  const rows = await splitMedia("report.pdf", "reports", { extraction, metrics });
+  expect(rows).toHaveLength(3);
+  for (const row of rows) {
+    expect(row.error).toMatch(/HTTP 400 after 1 attempt/);
+    expect(row.textContent).toBeNull();
+    expect((await PDFDocument.load(await readFile(row.path))).getPageCount()).toBe(1);
+  }
+  expect(metrics).toMatchObject({
+    totalRequests: 3,
+    totalRetries: 0,
+    totalErrors: 3,
+    totalFailures: 3,
+  });
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn.mock.calls[0].join(" ")).toContain("3 unresolved failures");
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-test("malformed output fails the source and stops queued work without caching the failure", async () => {
-  await report("failure.pdf", 500);
+test("preserves successful and blank pages and retries only failed pages without a provider cache", async () => {
+  const source = join("documents", "failure.pdf");
+  await mkdir("documents");
+  await report(source, 500);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const metrics = {};
   fetch
+    .mockResolvedValueOnce(reply({ text: table }))
     .mockResolvedValueOnce(reply({ text: 123 }))
-    .mockImplementation(async () => reply({ text: table }));
-  const options = { extraction: gemini };
-  await expect(splitMedia("failure.pdf", "failed", { ...options, metrics })).rejects.toThrow(
-    /failure.pdf.*Page 1/,
+    .mockResolvedValueOnce(reply({ text: null }))
+    .mockResolvedValueOnce(reply({ text: "Recovered" }));
+  const extraction = { ...gemini, cache: false };
+  const rows = await splitMedia(source, "failed", { extraction, metrics });
+  expect(rows.map((row) => row.textContent)).toEqual([table, null, null]);
+  expect(rows.map((row) => row.error)).toEqual([null, expect.any(String), null]);
+  expect(metrics).toMatchObject({
+    totalRequests: 3,
+    totalRetries: 0,
+    totalErrors: 1,
+    totalFailures: 1,
+  });
+  const folder = "failed/failure.pdf";
+  expect(await readFile(folder + "/textContent.md", "utf8")).toContain(
+    "# Page 2\n\n> Extraction failed.",
   );
-  expect(metrics).toMatchObject({ totalErrors: 1, totalRequests: 1 });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(await readdir("failed")).toEqual([]);
-  const rows = await splitMedia("failure.pdf", "failed", options);
-  expect(rows.map((row) => row.textContent)).toEqual([table, table, table]);
+  expect(JSON.parse(await readFile(folder + "/metadata.json", "utf8"))).toEqual(rows);
+  expect(JSON.parse(await readFile(folder + "/metrics.json", "utf8"))).toEqual(metrics);
+  expect(warn).toHaveBeenCalledOnce();
+  const message = warn.mock.calls[0].join(" ");
+  expect(message).toContain(source);
+  expect(message).toContain("Page 2");
+  expect(message).toContain(join(folder, "failure-002.pdf"));
+  expect(message).not.toContain(process.cwd());
+  warn.mockClear();
+  const unrelated = join(folder, "failure-999.pdf");
+  await writeFile(unrelated, "other document");
+  await expect(splitMedia(source, "failed", { extraction })).rejects.toThrow(/metadata/);
+  expect(await readFile(unrelated, "utf8")).toBe("other document");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await rm(unrelated);
+  await writeFile(rows[0].path, "locally annotated copy");
+  const repair = {};
+  const repaired = await splitMedia(source, "failed", { extraction, metrics: repair });
+  expect(await readFile(rows[0].path, "utf8")).toBe("locally annotated copy");
+  expect(repaired).toEqual([
+    rows[0],
+    { ...rows[1], textContent: "Recovered", error: null },
+    rows[2],
+  ]);
+  expect(repair).toMatchObject({
+    totalInputTokens: 30,
+    totalOutputTokens: 15,
+    totalRequests: 1,
+    totalRetries: 0,
+    totalErrors: 0,
+    totalFailures: 0,
+  });
+  expect(await readFile(folder + "/textContent.md", "utf8")).toContain("# Page 2\n\nRecovered");
+  expect(await splitMedia(source, "failed", { extraction })).toEqual(repaired);
+  expect(warn).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+test("retries temporary Gemini failures within the image pool and reports only unresolved failures", async () => {
+  await mkdir("batch");
+  for (const name of ["a", "b", "c"]) await writeFile(`batch/${name}.png`, name);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let active = 0;
+  let peak = 0;
+  let attempts = 0;
+  const release = Promise.withResolvers<void>();
+  fetch.mockImplementation(async (_url, init) => {
+    if (typeof init?.body !== "string") throw new Error("Missing Gemini input");
+    const { inlineData } = requestSchema.parse(JSON.parse(init.body)).contents[0].parts[1];
+    const value = Buffer.from(inlineData.data, "base64").toString();
+    peak = Math.max(peak, ++active);
+    if (active === 2) release.resolve();
+    await release.promise;
+    active--;
+    if (value === "a" && ++attempts < 3) {
+      return Response.json({ error: { code: 503, message: "Try again" } }, { status: 503 });
+    }
+    if (value === "b") return Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] });
+    return reply({ text: value });
+  });
+  const metrics = { totalRequests: 10, totalRetries: 1 };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = splitMedia("batch", "processed", {
+    extraction: { ...gemini, concurrency: 2, cache: false },
+    metrics,
+    verbose: true,
+  });
+  await release.promise;
+  await vi.runAllTimersAsync();
+  const rows = await pending;
+  expect(peak).toBe(2);
+  expect(rows.map((row) => row.textContent)).toEqual(["a", null, "c"]);
+  expect(rows[1].error).toMatch(/token limit.*1 attempt/i);
+  expect(metrics).toMatchObject({
+    totalRequests: 15,
+    totalRetries: 3,
+    totalErrors: 3,
+    totalFailures: 1,
+    totalInputTokens: 20,
+    totalOutputTokens: 10,
+  });
+  expect(JSON.parse(await readFile("processed/a.png/metrics.json", "utf8"))).toMatchObject({
+    totalRequests: 3,
+    totalRetries: 2,
+    totalErrors: 2,
+    totalFailures: 0,
+  });
+  const logs = JSON.stringify(log.mock.calls);
+  expect(logs).toMatch(/a\.png.*retrying.*2\/3/i);
+  expect(logs).toMatch(/a\.png.*retrying.*3\/3/i);
+  expect(warn).toHaveBeenCalledOnce();
+  const message = warn.mock.calls[0].join(" ");
+  expect(message).toContain(join("batch", "b.png"));
+  expect(message).not.toMatch(/a\.png|c\.png|test-key/);
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
+test("a rejected Gemini key aborts before queued pages are dispatched", async () => {
+  await report("private.pdf");
+  fetch.mockResolvedValueOnce(
+    Response.json({ error: { code: 400, message: "API key not valid" } }, { status: 400 }),
+  );
+  const metrics = {};
+  await expect(
+    splitMedia("private.pdf", "auth", { extraction: { ...gemini, cache: false }, metrics }),
+  ).rejects.toThrow(/private\.pdf.*Page 1.*authentication/);
+  expect(metrics).toMatchObject({
+    totalRequests: 1,
+    totalRetries: 0,
+    totalErrors: 1,
+    totalFailures: 1,
+  });
+  expect(await readdir("auth")).toEqual([]);
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 test("a repair protects handwritten extraction notes", async () => {

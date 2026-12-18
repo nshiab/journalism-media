@@ -24,7 +24,7 @@ export default async function* transcriptionAudio(
     const seconds = Math.ceil(duration);
     const length = `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
     console.log(
-      `${verboseName} — Audio duration ${length} exceeds ${limitMinutes} minutes. Preparing ${count} temporary sections with ${overlap}s overlap. Up to ${count} transcription requests.`,
+      `${verboseName} — Audio duration ${length} exceeds ${limitMinutes} minutes. Preparing ${count} temporary sections with ${overlap}s overlap.`,
     );
   }
   if (count === 1 && extname(source).toLowerCase() !== ".mp4") {

@@ -2,15 +2,40 @@ import { mkdtempDisposable, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaFile } from "./mediaFiles.ts";
-import type { z } from "zod";
+import { z } from "zod";
+import retry from "./retry.ts";
 import { mediaMetrics, recordUsage, type Metrics, type transcriptionOptions } from "./mediaAI.ts";
 import { trimSharedPhrase } from "./segmentText.ts";
 import transcriptionAudio from "./transcriptionAudio.ts";
 
 type Options = z.output<typeof transcriptionOptions>;
 export type TimedText = { start: number; end: number; text: string; segment?: boolean };
+const unit = z
+  .strictObject({
+    text: z.string(),
+    start: z.number().nonnegative(),
+    end: z.number().nonnegative(),
+    section: z.int().positive(),
+    segment: z.boolean(),
+    speaker: z.string().nullish(),
+  })
+  .refine(({ start, end }) => end >= start);
+
+// Save the original, unmerged timestamps so a repaired section can be joined on both sides.
+export const partialTranscript = z
+  .array(
+    z.strictObject({
+      start: z.number(),
+      end: z.number(),
+      units: z.array(unit).min(1).nullable(),
+    }),
+  )
+  .refine((parts) => parts.some((part) => !part.units) && parts.some((part) => part.units));
+
 export type Transcript = {
-  units: (TimedText & { section: number; speaker?: string | null })[];
+  units: z.output<typeof unit>[];
+  failures: { section: number; start: number; end: number; error: string }[];
+  partial?: z.output<typeof partialTranscript>;
   sections: number;
   diarization: boolean;
   metrics: Metrics;
@@ -68,7 +93,13 @@ function joinWindow(
   for (let i = resume; i < next.length; i++) timeline.push(next[i]);
 }
 
-type Section = { index: number; start: number; end: number; units: Transcript["units"] };
+type Section = {
+  index: number;
+  start: number;
+  end: number;
+  units: Transcript["units"];
+  error?: string;
+};
 
 export default async function transcribe(
   files: MediaFile[],
@@ -76,8 +107,16 @@ export default async function transcribe(
   transcripts: Map<string, Transcript>,
   verbose: boolean,
   metrics?: Metrics,
+  partials = new Map<string, z.output<typeof partialTranscript>>(),
 ) {
-  const { provider, concurrency = 1, diarization = provider === "gemini", ...settings } = options;
+  const {
+    provider,
+    concurrency = 1,
+    diarization = provider === "gemini",
+    retry: retries,
+    retryCheck,
+    ...settings
+  } = options;
   const name = provider === "gemini" ? "Gemini" : "Ollama";
   if (verbose) console.log(`Transcription enabled (${name}).`);
   const ai = await import("@nshiab/journalism-ai").catch((error: unknown) => {
@@ -96,28 +135,42 @@ export default async function transcribe(
     label: string,
     usage: Metrics,
   ) {
-    const requestOptions = {
-      ...settings,
-      beforeRequest() {
-        usage.totalRequests++;
-        if (metrics) metrics.totalRequests++;
-        if (verbose) console.log(`${label} — Transcribing with ${name}`);
-      },
-    };
     try {
-      const result =
-        provider === "ollama"
-          ? await ai.transcribeOllama(path, requestOptions)
-          : await ai.transcribeGemini(path, { ...requestOptions, diarization });
-      if ("segments" in result) {
-        const expected = section.end - section.start;
-        // Allow for rounding to whole seconds, but reject a shortened recording.
-        if (expected - result.durationSeconds > 1) {
-          throw new Error(
-            `Incomplete Ollama transcription. Reported ${result.durationSeconds}s of ${expected}s. Retry with transcription.cache set to false.`,
-          );
-        }
+      const outcome = await retry(
+        { retry: retries, retryCheck },
+        label,
+        verbose,
+        usage,
+        metrics,
+        async (beforeRequest) => {
+          const requestOptions = {
+            ...settings,
+            beforeRequest() {
+              beforeRequest();
+              if (verbose) console.log(`${label} — Transcribing with ${name}`);
+            },
+          };
+          if (provider === "gemini")
+            return ai.transcribeGemini(path, { ...requestOptions, diarization });
+          const expected = section.end - section.start;
+          let result = await ai.transcribeOllama(path, requestOptions);
+          // A shortened recording can pass the provider's cache validation. Bypass that entry on repair.
+          if (result.fromCache && expected - result.durationSeconds > 1) {
+            result = await ai.transcribeOllama(path, { ...requestOptions, cache: false });
+          }
+          if (expected - result.durationSeconds > 1) {
+            throw new Error(
+              `Incomplete Ollama transcription. Reported ${result.durationSeconds}s of ${expected}s.`,
+            );
+          }
+          return result;
+        },
+      );
+      if (outcome.error !== null) {
+        section.error = `Section ${section.index} (${section.start}–${section.end}s) — ${outcome.error}`;
+        return;
       }
+      const result = outcome.value;
       recordUsage(result, usage, metrics);
       const units = "segments" in result ? result.segments : result.words;
       section.units = units
@@ -140,8 +193,6 @@ export default async function transcribe(
         }
       }
     } catch (cause) {
-      if (metrics) metrics.totalErrors++;
-      if (verbose) console.log(`${label} — Transcription failed`);
       const message = cause instanceof Error ? cause.message : String(cause);
       // Stop scheduling immediately, even while this section's file is being removed.
       failure ??= {
@@ -168,6 +219,7 @@ export default async function transcribe(
       if (type === "video" && !(await input.getPrimaryVideoTrack())) {
         throw new Error(`Missing video track in ${source}.`);
       }
+      const saved = partials.get(source);
       const parts: Section[] = [];
       const usage = mediaMetrics.parse({});
       sections.set(source, { parts, usage });
@@ -186,6 +238,25 @@ export default async function transcribe(
         const section: Section = { index: parts.length + 1, start, end, units: [] };
         parts.push(section);
         const label = `${file.name} — Section ${parts.length} of ${count}`;
+        if (saved) {
+          const previous = saved[parts.length - 1];
+          if (
+            saved.length !== count ||
+            previous.start !== start ||
+            previous.end !== end ||
+            previous.units?.some((word) => word.section !== section.index)
+          ) {
+            throw new Error(
+              `Transcript sections do not match ${file.name}. Use a fresh output directory.`,
+            );
+          }
+          if (previous.units) {
+            section.units = previous.units;
+            if (verbose) console.log(`${label} — Reused saved transcript`);
+            if (path !== source) await rm(path);
+            continue;
+          }
+        }
         const task = request(source, path, section, label, usage)
           .catch((error: unknown) => {
             failure ??= { error };
@@ -208,12 +279,28 @@ export default async function transcribe(
   for (const [source, { parts, usage }] of sections) {
     requests += usage.totalRequests;
     cacheHits += usage.totalCacheHits;
-    const timeline = parts[0]?.units ?? [];
-    for (let i = 1; i < parts.length; i++) {
-      joinWindow(timeline, parts[i].units, parts[i].start, parts[i - 1].end);
+    const failures = parts.flatMap(({ index, start, end, error }) =>
+      error ? [{ section: index, start, end, error }] : [],
+    );
+    // joinWindow edits overlapping units in place. Keep originals for a later repair.
+    const partial =
+      failures.length && failures.length < parts.length
+        ? parts.map(({ start, end, units, error }) => ({
+            start,
+            end,
+            units: error ? null : structuredClone(units),
+          }))
+        : undefined;
+    const timeline: Transcript["units"] = [];
+    for (const [i, part] of parts.entries()) {
+      if (part.error) continue;
+      if (i && !parts[i - 1].error) joinWindow(timeline, part.units, part.start, parts[i - 1].end);
+      else for (const word of part.units) timeline.push(word);
     }
     transcripts.set(source, {
       units: timeline,
+      failures,
+      partial,
       sections: parts.length,
       diarization,
       metrics: usage,
