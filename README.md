@@ -37,10 +37,12 @@ can move between 45 and 75 seconds to keep a sentence together. If it falls
 at 72 seconds, the next clip starts there. On recordings longer than 15
 minutes, temporary transcription requests extend 15 seconds on each side
 of a section boundary. At 10:00, both requests include 9:45 through 10:15.
-When the requests disagree about a sentence, the library chooses one
-reading for the whole sentence. It can extend an unfinished sentence
-when the overlapping text agrees. Check important quotes and figures
-against the recording. The final clips remain consecutive.
+The transcript switches from the first request to the second only once.
+It prefers a pause both requests heard, then a shared sentence ending,
+then matching words near the middle. Speaker numbers restart in each
+section. The same number can refer to different people across sections.
+Check important quotes and figures against the recording. The final clips
+remain consecutive.
 
 PDF parts use consecutive page ranges, and TXT and Markdown parts target
 500 words without repeating passages.

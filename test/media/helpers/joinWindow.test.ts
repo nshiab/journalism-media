@@ -13,6 +13,9 @@ function segment(section: number, text: string, start: number, end: number) {
 
 function merge(left: Transcript["units"], right: Transcript["units"]) {
   joinWindow(left, right, 585, 615);
+  // Once section 2 starts, section 1 must never resume.
+  const sections = left.map((unit) => unit.section);
+  expect(sections).toEqual(sections.toSorted((a, b) => a - b));
   return left.map((unit) => unit.text).join(" ");
 }
 
@@ -29,6 +32,8 @@ test.each([
   ["They spent three million dollars.", "They spent four million euros.", 599.25],
   ["The bridge cost $1.5 million.", "The bridge cost $15 billion.", 602],
   ["I support the bill.", "I oppose the measure.", 599.4],
+  ["We supported Mr. Adams.", "They opposed Mr. Baker.", 599.1],
+  ["They bought U.S. dollars.", "We sold U.S. bonds.", 599.1],
 ])("takes one complete reading of %s or %s", (a, b, start) => {
   const left = timed(1, a, start);
   expect([a, b]).toContain(merge(left, timed(2, b, start)));
@@ -65,12 +70,85 @@ test("can switch readings at a sentence boundary", () => {
   expect(merge(left, right)).toBe("Three hundred dollars. Two weeks.");
 });
 
+test("a shared pause takes precedence over a sentence ending at the midpoint", () => {
+  const reading = (section: number) => [
+    ...timed(section, "We waited", 596, 0.5),
+    ...timed(section, "for the final count. It passed.", 598, 0.5),
+  ];
+  const left = reading(1);
+  expect(merge(left, reading(2))).toBe("We waited for the final count. It passed.");
+  expect(left.map((unit) => unit.section)).toEqual([1, 1, 2, 2, 2, 2, 2, 2]);
+});
+
+test("a shared sentence ending takes precedence over matching words at the midpoint", () => {
+  const text = "We waited. They counted the votes";
+  const left = timed(1, text, 598, 0.5);
+  expect(merge(left, timed(2, text, 598, 0.5))).toBe(text);
+  expect(left.map((unit) => unit.section)).toEqual([1, 1, 2, 2, 2, 2]);
+});
+
+test("uses the matching phrase nearest the midpoint without losing or doubling repeats", () => {
+  const text = "read it read it read it read it";
+  const left = timed(1, text, 598, 0.5);
+  expect(merge(left, timed(2, text, 598, 0.5))).toBe(text);
+  expect(left.map((unit) => unit.section)).toEqual([1, 1, 1, 1, 2, 2, 2, 2]);
+});
+
+test.each([598.85, 599.25])(
+  "preserves the count of repeated words with a shifted start at %s",
+  (start) => {
+    const text = "It was very very very close.";
+    expect(merge(timed(1, text, 599, 0.25), timed(2, text, start, 0.25))).toBe(text);
+  },
+);
+
+test("a repeated phrase with shifted timestamps is not a continuation", () => {
+  const text = "go now go now go now go now";
+  expect(merge(timed(1, text, 599, 0.25), timed(2, text, 599.5, 0.25))).toBe(text);
+});
+
+test("a matching phrase cannot connect a disputed negation to a different amount", () => {
+  const a = "We never paid the seller five dollars.";
+  const b = "We paid the seller nine thousand dollars.";
+  expect([a, b]).toContain(merge(timed(1, a, 598, 0.25), timed(2, b, 598.25, 0.25)));
+});
+
+test("uses the middle of an unpunctuated phrase when a word drifts past the overlap", () => {
+  const text = "one two three four five six seven eight";
+  const left = timed(1, text, 10, 0.25);
+  const right = timed(2, text, 10.3, 0.25);
+  // Only the second request places "eight" after 12 seconds.
+  joinWindow(left, right, 10, 12);
+  expect(left.map((unit) => unit.text).join(" ")).toBe(text);
+  // The mean end time of "three" is 10.90, closer to 11 than "four" at 11.15.
+  expect(left.map((unit) => unit.section)).toEqual([1, 1, 1, 2, 2, 2, 2, 2]);
+});
+
+test("a shared phrase alone cannot justify dropping the beginning or end of speech", () => {
+  const full = "never told me to leave at five";
+  expect(merge(timed(1, "told me to leave at five", 598.25), timed(2, full, 598))).toBe(full);
+  expect(merge(timed(1, full, 598), timed(2, "never told me to leave", 598))).toBe(full);
+});
+
+test("keeps the sentences around a shared final sentence", () => {
+  const left = [...timed(1, "I told the committee.", 587), ...timed(1, "Nobody voted.", 593)];
+  const right = [...timed(2, "Nobody voted.", 593), ...timed(2, "The motion failed.", 607)];
+  expect(merge(left, right)).toBe("I told the committee. Nobody voted. The motion failed.");
+});
+
 test("keeps the request with context outside each edge of the shared audio", () => {
   const opening = "They spent three million dollars.";
   const closing = "We spent four million euros.";
   const left = [...timed(1, opening, 584), ...timed(1, "We spent three million.", 613.8)];
   const right = [...timed(2, "four million euros.", 585), ...timed(2, closing, 614.05)];
   expect(merge(left, right)).toBe(`${opening} ${closing}`);
+});
+
+test("words exactly at an overlap boundary do not imply extra context", () => {
+  const full = "He never told me.";
+  const short = "He told me.";
+  expect(merge(timed(1, short, 585, 0.25), timed(2, full, 585, 0.25))).toBe(full);
+  expect(merge(timed(1, full, 614, 0.25), timed(2, short, 614, 0.25))).toBe(full);
 });
 
 test("keeps a longer reading when only the repeated ending has punctuation", () => {

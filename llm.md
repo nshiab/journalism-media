@@ -41,10 +41,12 @@ can move between 45 and 75 seconds to keep a sentence together. If it falls
 at 72 seconds, the next clip starts there. On recordings longer than 15
 minutes, temporary transcription requests extend 15 seconds on each side
 of a section boundary. At 10:00, both requests include 9:45 through 10:15.
-When the requests disagree about a sentence, the library chooses one
-reading for the whole sentence. It can extend an unfinished sentence
-when the overlapping text agrees. Check important quotes and figures
-against the recording. The final clips remain consecutive.
+The transcript switches from the first request to the second only once.
+It prefers a pause both requests heard, then a shared sentence ending,
+then matching words near the middle. Speaker numbers restart in each
+section. The same number can refer to different people across sections.
+Check important quotes and figures against the recording. The final clips
+remain consecutive.
 
 PDF parts use consecutive page ranges, and TXT and Markdown parts target
 500 words without repeating passages.
@@ -101,7 +103,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:648](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L648)
+Defined in: [splitMedia.ts:647](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L647)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -136,14 +138,13 @@ from the original recording.
 
 For audio longer than 15 minutes, the library sends roughly ten-minute
 sections to the transcription provider. Each internal boundary gets 15
-seconds of padding on each side. The library compares sentences across
-the 30 shared seconds. It can extend a fragment when the overlapping
-text agrees. When readings conflict, it keeps one request's version of
-the sentence, favoring the request with context beyond a shared edge.
-Inside the overlap it prefers more words, then a sentence ending, then
-the reading farther from its request's edge. These rules can discard
-words from the other reading. With diarization enabled, speaker labels
-restart in each section. Check quotes and figures against the recording.
+seconds of padding on each side. Within these 30 shared seconds the
+transcript switches from the earlier request to the later one only once.
+It prefers a pause shared by both requests, then a shared sentence
+ending, then matching words near the middle. If the requests disagree,
+the transcript can omit words that appear in only one reading. With
+diarization enabled, speaker labels restart in each section. Check
+quotes and figures against the recording.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page

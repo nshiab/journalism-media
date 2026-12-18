@@ -538,7 +538,7 @@ function spokenText(markdown: string) {
   return Array.from(markdown.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]).join(" ");
 }
 
-test("recovered Gemini words stay in order in the clips and saved transcript", async () => {
+test("Gemini keeps one reading when each request misses a different word", async () => {
   await longRecording(1200);
   const word = (word: string, start: number) => ({
     word,
@@ -565,12 +565,53 @@ test("recovered Gemini words stay in order in the clips and saved transcript", a
       cache: false,
     },
   });
-  const expected = "We never approved this deal.";
+  // Recovering "this" would require going back to section 1 after "never".
+  const expected = "We never approved deal.";
   expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
   const txt = await readFile("merged/long.wav/textContent.md", "utf8");
   expect(spokenText(txt)).toBe(expected);
   expect(txt).toContain("**[00:10:00] Speaker 1**\n\napproved");
-  expect(txt).toContain("**[00:10:05] Section 1 Speaker 1**\n\nthis");
+  expect(txt).toContain("**[00:09:54] Speaker 1**\n\nnever");
+});
+
+test("a correction stays with its speaker when Gemini writes the amount two ways", async () => {
+  await longRecording(1200);
+  const turn = (speakerLabel: string, text: string, start: number) => ({
+    audioTranscription: {
+      speakerLabel,
+      text,
+      words: text.split(" ").map((word, i) => ({
+        word,
+        startOffset: `${start + i / 4}s`,
+        endOffset: `${start + (i + 1) / 4}s`,
+      })),
+    },
+  });
+  const first = "The result was very, very close.";
+  const question = "Did the witness say 15 billion?";
+  const ending = "That is the end of the test.";
+  const answer = `${question} No, $1.5 million. ${ending}`;
+  // Both requests hear the pause before the question. The longer spelling
+  // of the amount used to pull just the correction back into section 1.
+  const sections = [
+    [
+      turn("spk:11", first, 596),
+      turn("spk:12", `${question} No, 1.5 million dollars. ${ending}`, 601),
+    ],
+    [turn("spk:1", first, 11), turn("spk:2", answer, 16)],
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const parts = sections.shift();
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  const rows = await splitMedia("long.wav", "correction", {
+    transcription: { model: "test", apiKey: "test", vertex: false, cache: false },
+  });
+  const txt = await readFile("correction/long.wav/textContent.md", "utf8");
+  expect(txt).toContain(`**[00:09:56] Speaker 1**\n\n${first}\n\n# Section 2 of 2`);
+  expect(txt).toContain(`**[00:10:01] Speaker 1**\n\n${answer}`);
+  expect(spokenText(txt)).toBe(`${first} ${answer}`);
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(spokenText(txt));
 });
 
 test("clips and Markdown use one complete reading of a disputed duration", async () => {
