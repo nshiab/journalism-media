@@ -26,7 +26,6 @@ import splitText from "./helpers/splitText.ts";
 
 const timing = z.strictObject({
   seconds: z.number().positive().default(60),
-  tolerance: z.number().nonnegative().optional(),
 });
 
 const settings = z.strictObject({
@@ -190,7 +189,7 @@ async function* segments(
     const speech = transcript?.units;
     // A few milliseconds of MP3 encoder padding can otherwise create an extra clip.
     const padding = type === "audio" && !wav ? 0.05 : 0;
-    for (const clip of clipWindows(first, last, options[type], speech, padding)) {
+    for (const clip of clipWindows(first, last, options[type].seconds, speech, padding)) {
       yield {
         start: clip.start,
         end: clip.end,
@@ -483,10 +482,10 @@ async function writeSource(
  * `transcription.model`. Only the audio track is sent for MP4 files.
  *
  * Audio and video clips target 60 seconds. Each clip starts at the previous
- * clip's end. With transcription, cuts can move up to 15 seconds earlier or
- * later by default. For example, a sentence ending at 72 seconds can move
- * the first cut there. Set `audio.tolerance` or `video.tolerance` to 0 for
- * fixed cuts. Without transcription, cuts already follow the target.
+ * clip's end. Without transcription, cuts follow the target. With transcription,
+ * the library automatically looks up to 15 seconds before and after the target,
+ * capped at half the clip length. A sentence ending at 72 seconds can move
+ * the first cut there.
  *
  * Within that window, prefer a sentence ending, then a pause of at least
  * 0.4 seconds, then a word or segment ending. If none is available, cut at
@@ -495,10 +494,13 @@ async function writeSource(
  * a cut goes to the next clip. For Ollama segments, word spacing is estimated.
  * Each transcribed recording gets one `textContent.md` with timestamps
  * from the original recording.
- * Audio over 15 minutes is transcribed in roughly ten-minute sections with
- * five seconds of overlap only between temporary requests. With diarization
- * enabled, speaker labels restart in each section. Check quotes and speaker
- * identities against the recording.
+ *
+ * For audio longer than 15 minutes, the library sends roughly ten-minute
+ * sections to the transcription provider. Neighboring requests share five
+ * seconds of audio to help align words at the boundary. The library merges
+ * the transcripts before creating consecutive clips. With diarization enabled,
+ * speaker labels restart in each section. Check quotes and speaker identities
+ * against the recording.
  *
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
@@ -644,14 +646,10 @@ export default async function splitMedia(
     video?: {
       /** Target clip length. Defaults to 60 seconds. */
       seconds?: number;
-      /** Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing. */
-      tolerance?: number;
     };
     audio?: {
       /** Target clip length. Defaults to 60 seconds. */
       seconds?: number;
-      /** Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing. */
-      tolerance?: number;
     };
     pdf?: {
       /** Pages per part. Defaults to 1. */

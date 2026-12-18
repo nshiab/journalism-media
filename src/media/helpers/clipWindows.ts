@@ -1,8 +1,6 @@
 import { segmentText } from "./segmentText.ts";
 import type { TimedText } from "./transcribe.ts";
 
-type Timing = { seconds: number; tolerance?: number };
-
 // Prefer a sentence end, then a pause, then a timed word or segment end.
 function chooseEnd(units: TimedText[], index: number, target: number, tolerance: number) {
   let best = target;
@@ -27,12 +25,12 @@ function chooseEnd(units: TimedText[], index: number, target: number, tolerance:
 export default function* clipWindows(
   first: number,
   last: number,
-  timing: Timing,
+  seconds: number,
   speech?: TimedText[],
   padding = 0,
 ) {
-  const { seconds } = timing;
-  const tolerance = speech?.length ? Math.min(timing.tolerance ?? 15, seconds / 2) : 0;
+  // Keep cuts moving forward even for very short target durations.
+  const tolerance = speech?.length ? Math.min(15, seconds / 2) : 0;
   let index = 0;
   let start = first;
   for (let clip = 0; start < last; clip++) {

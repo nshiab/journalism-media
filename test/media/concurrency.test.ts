@@ -136,7 +136,7 @@ test("retries within the pool and reuses completed sections when repairing a fai
   const run = () =>
     splitMedia(sources, "recovery", {
       transcription: { concurrency: 2, apiKey: "test", cache: false, retry: 1 },
-      audio: { seconds: 300, tolerance: 0 },
+      audio: { seconds: 300 },
       metrics,
     });
   const failed = await run();
@@ -177,7 +177,8 @@ test("retries within the pool and reuses completed sections when repairing a fai
   });
   expect(recovered.every((row) => row.error === null)).toBe(true);
   expect(recovered[0].textContent).toBe("Opening.");
-  expect(recovered[2].textContent).toBe("Later.");
+  expect(recovered[1]).toMatchObject({ end: 608.5, textContent: "Later." });
+  expect(recovered[2]).toMatchObject({ start: 608.5, textContent: null });
   expect(await readFile(markdown, "utf8")).not.toContain("Transcription failed");
   expect(await readdir(directory)).not.toContain("partial-transcript.json");
   expect(warn).toHaveBeenCalledOnce();

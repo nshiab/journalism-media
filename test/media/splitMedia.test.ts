@@ -111,6 +111,8 @@ test("validates settings, sources and destinations even with skip enabled", asyn
   for (const invalid of [
     { video: { seconds: 30, overlap: 5 } },
     { audio: { seconds: 30, overlap: 0 } },
+    { audio: { seconds: 60, tolerance: 0 } },
+    { video: { seconds: 60, tolerance: 15 } },
     { audio: { seconds: 0 } },
     { pdf: { pages: 0 } },
     { text: { words: 5, tolerance: 5 } },

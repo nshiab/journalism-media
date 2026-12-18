@@ -34,9 +34,12 @@ or extracted Markdown. It is `null` when no text is available.
 
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
-at 72 seconds, the next clip starts there. Set `audio.tolerance` or
-`video.tolerance` to `0` for fixed cuts. PDF parts use consecutive page ranges,
-and TXT and Markdown parts target 500 words without repeating passages.
+at 72 seconds, the next clip starts there. On recordings longer than 15
+minutes, adjacent transcription requests share five seconds of audio to
+help match words. The final clips remain consecutive.
+
+PDF parts use consecutive page ranges, and TXT and Markdown parts target
+500 words without repeating passages.
 
 Each source gets its own folder. Completed folders are reused by default.
 Use a fresh folder if inputs, settings or the metadata format change.

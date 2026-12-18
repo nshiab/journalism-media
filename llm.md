@@ -38,9 +38,12 @@ or extracted Markdown. It is `null` when no text is available.
 
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
-at 72 seconds, the next clip starts there. Set `audio.tolerance` or
-`video.tolerance` to `0` for fixed cuts. PDF parts use consecutive page ranges,
-and TXT and Markdown parts target 500 words without repeating passages.
+at 72 seconds, the next clip starts there. On recordings longer than 15
+minutes, adjacent transcription requests share five seconds of audio to
+help match words. The final clips remain consecutive.
+
+PDF parts use consecutive page ranges, and TXT and Markdown parts target
+500 words without repeating passages.
 
 Each source gets its own folder. Completed folders are reused by default.
 Use a fresh folder if inputs, settings or the metadata format change.
@@ -94,7 +97,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:640](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L640)
+Defined in: [splitMedia.ts:642](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L642)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -112,10 +115,10 @@ To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
 `transcription.model`. Only the audio track is sent for MP4 files.
 
 Audio and video clips target 60 seconds. Each clip starts at the previous
-clip's end. With transcription, cuts can move up to 15 seconds earlier or
-later by default. For example, a sentence ending at 72 seconds can move
-the first cut there. Set `audio.tolerance` or `video.tolerance` to 0 for
-fixed cuts. Without transcription, cuts already follow the target.
+clip's end. Without transcription, cuts follow the target. With transcription,
+the library automatically looks up to 15 seconds before and after the target,
+capped at half the clip length. A sentence ending at 72 seconds can move
+the first cut there.
 
 Within that window, prefer a sentence ending, then a pause of at least
 0.4 seconds, then a word or segment ending. If none is available, cut at
@@ -124,10 +127,13 @@ A word belongs to the clip containing its midpoint. A midpoint exactly on
 a cut goes to the next clip. For Ollama segments, word spacing is estimated.
 Each transcribed recording gets one `textContent.md` with timestamps
 from the original recording.
-Audio over 15 minutes is transcribed in roughly ten-minute sections with
-five seconds of overlap only between temporary requests. With diarization
-enabled, speaker labels restart in each section. Check quotes and speaker
-identities against the recording.
+
+For audio longer than 15 minutes, the library sends roughly ten-minute
+sections to the transcription provider. Neighboring requests share five
+seconds of audio to help align words at the boundary. The library merges
+the transcripts before creating consecutive clips. With diarization enabled,
+speaker labels restart in each section. Check quotes and speaker identities
+against the recording.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
@@ -173,7 +179,7 @@ Destination folder. It cannot contain the source.
 
 ###### audio?
 
-\{ `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; \}
 
 Audio clip settings in seconds.
 
@@ -182,12 +188,6 @@ Audio clip settings in seconds.
 `number`
 
 Target clip length. Defaults to 60 seconds.
-
-###### audio.tolerance?
-
-`number`
-
-Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing.
 
 ###### extraction?
 
@@ -341,7 +341,7 @@ generated text or credentials. Defaults to `false`.
 
 ###### video?
 
-\{ `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; \}
 
 Video clip settings in seconds.
 
@@ -350,12 +350,6 @@ Video clip settings in seconds.
 `number`
 
 Target clip length. Defaults to 60 seconds.
-
-###### video.tolerance?
-
-`number`
-
-Maximum shift for speech boundaries. Defaults to 15 seconds, capped at half the target. Use 0 for fixed timing.
 
 #### Returns
 

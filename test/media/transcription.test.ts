@@ -497,11 +497,15 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
     vertex: false,
     cache: false,
   };
-  const audio = { seconds: 600, tolerance: 0 };
+  const audio = { seconds: 600 };
   const rows = await splitMedia("long.wav", "hour", { transcription, audio });
   expect(requested).toEqual(Array(6).fill(true));
   expect(rows).toHaveLength(6);
-  expect(rows.every((row) => row.textContent === "When? Yesterday. Thanks.")).toBe(true);
+  // A natural cut can move past the start of the next transcription request.
+  expect(rows[0].end).toBe(601.5);
+  expect(rows.map((row) => row.textContent).join(" ")).toBe(
+    Array(6).fill("When? Yesterday. Thanks.").join(" "),
+  );
   const txt = await readFile("hour/long.wav/textContent.md", "utf8");
   const warning =
     "Speaker labels apply only to this section. The same label may refer to a different person in another section.";
@@ -543,7 +547,6 @@ test("keeps both sides of a shared phrase across long Ollama segments", async ()
     });
   });
   const rows = await splitMedia("long.wav", "output", {
-    audio: { tolerance: 0 },
     transcription: { provider: "ollama", model: "test", cache: false },
   });
   const txt = await readFile("output/long.wav/textContent.md", "utf8");
@@ -601,12 +604,15 @@ test("an empty Ollama section leaves other sections available for repair", async
   const run = () =>
     splitMedia("long.wav", "empty-section", {
       transcription: { provider: "ollama", model: "test", cache: false },
-      audio: { seconds: 300, tolerance: 0 },
+      audio: { seconds: 300 },
     });
   const rows = await run();
   expect(rows[0]).toMatchObject({ textContent: "Opening.", error: null });
   expect(rows[2].error).toMatch(/Section 2.*1 attempt/);
-  expect(rows[4].textContent).toBe("Closing.");
+  // The clip spans the missing section and the first sentence of the next one.
+  expect(rows[3]).toMatchObject({ end: 1213.5, textContent: "Closing." });
+  expect(rows[3].error).toMatch(/Section 2/);
+  expect(rows[4].error).toBeNull();
   expect(rows[5].error).toBeNull();
   expect(warn).toHaveBeenCalledOnce();
   // Simulate an interrupted publish. Preserve the saved sections without metadata.
