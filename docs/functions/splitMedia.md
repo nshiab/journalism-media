@@ -8,7 +8,7 @@
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:634](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L634)
+Defined in: [splitMedia.ts:681](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L681)
 
 Splits local video, audio, PDFs and text, copies images and returns one row per part.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
@@ -16,7 +16,7 @@ For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 
 Each folder includes `metadata.json` with the returned rows and `metrics.json`
 with the source's AI usage. Completed folders are reused by default.
-Use a fresh folder if inputs, model settings or the metadata format change.
+Use a fresh folder if inputs, settings or the metadata format change.
 
 MP4 and MP3 playback can extend beyond the requested times to include complete
 frames or audio packets. Only the primary video and audio tracks are kept.
@@ -25,14 +25,43 @@ For transcription or extraction, install `@nshiab/journalism-ai`.
 To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
 `transcription.model`. Only the audio track is sent for MP4 files.
 
-Transcription adjusts cuts to favor sentence endings, pauses, then word or
-segment endings. Overlapping clips can share text. When a cut falls inside
-an Ollama segment, clip text assumes the words are evenly spaced.
-Each transcribed recording gets one `textContent.md` with timestamps
-from the original recording.
-Audio over 15 minutes is transcribed in roughly ten-minute sections with
-five seconds of overlap. With diarization enabled, speaker labels restart
-in each section. Check quotes and speaker identities against the recording.
+Audio and video clips target 60 seconds. Each clip starts at the previous
+clip's end. Without transcription, cuts follow the target. With transcription,
+the library automatically looks up to 15 seconds before and after the target,
+capped at half the clip length. A sentence ending at 72 seconds can move
+the first cut there.
+
+Within that window, prefer a sentence ending, then a pause of at least
+0.4 seconds, then a word or segment ending. If none is available, cut at
+the target. A short remainder within that window joins the last clip.
+Each word normally goes to the clip containing its midpoint. A midpoint
+exactly on a cut goes to the next clip. If overlapping timestamps would
+reverse the words, the library keeps them together in transcript order.
+For Ollama segments, it estimates word spacing within the recording.
+The last clip includes any remaining words, even if the provider rounded
+their timestamps past the end. Each transcribed recording gets one
+`textContent.md` with timestamps from the original recording.
+
+For audio longer than 15 minutes, the library sends roughly ten-minute
+sections to the transcription provider. Each internal boundary gets 15
+seconds of padding on each side. Within these 30 shared seconds the
+transcript switches from the earlier request to the later one only once.
+It prefers a pause shared by both requests, then a shared sentence
+ending, then matching words near the middle. A period alone cannot
+justify switching between conflicting readings. Without a shared pause
+between sentences, the library keeps one version of a disputed passage.
+This can omit words that appear in only one reading. With diarization
+enabled, speaker labels restart in each section. Check quotes and
+figures against the recording.
+
+If the requests disagree and the library cannot find a reliable cut,
+each clip overlapping the shared interval gets `needsReview: true`.
+Even with `verbose: false`, a warning lists the playable clip path,
+the source recording and time range, and the `metadata.json` path
+and row index. Play the clip and check the row's `textContent`.
+If satisfied, set `needsReview` to `false` in that row. Subsequent
+runs that reuse the folder warn only for clips still marked for review.
+A review flag alone never triggers a retry.
 
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
@@ -78,27 +107,15 @@ Destination folder. It cannot contain the source.
 
 #### audio?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; \}
 
 Audio clip settings in seconds.
-
-#### audio.overlap?
-
-`number`
-
-Time shared with the next clip. Defaults to 5 seconds.
 
 #### audio.seconds?
 
 `number`
 
-Target clip length. Defaults to 30 seconds.
-
-#### audio.tolerance?
-
-`number`
-
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+Target clip length. Defaults to 60 seconds.
 
 #### extraction?
 
@@ -252,27 +269,15 @@ generated text or credentials. Defaults to `false`.
 
 #### video?
 
-\{ `overlap?`: `number`; `seconds?`: `number`; `tolerance?`: `number`; \}
+\{ `seconds?`: `number`; \}
 
 Video clip settings in seconds.
-
-#### video.overlap?
-
-`number`
-
-Time shared with the next clip. Defaults to 5 seconds.
 
 #### video.seconds?
 
 `number`
 
-Target clip length. Defaults to 30 seconds.
-
-#### video.tolerance?
-
-`number`
-
-Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing.
+Target clip length. Defaults to 60 seconds.
 
 ## Returns
 
@@ -284,7 +289,9 @@ and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
 count. `textContent` contains the trimmed segment for TXT and MD files, plain
 speech for transcribed clips or extracted Markdown for images and PDF parts.
 It is `null` when no text is available. `error` contains a message for
-incomplete AI results and is `null` otherwise.
+incomplete AI results and is `null` otherwise. `needsReview` is a boolean
+indicating an unresolved transcription join. A value of `false` does
+not guarantee transcription accuracy.
 
 ## Examples
 
@@ -292,7 +299,7 @@ incomplete AI results and is `null` otherwise.
 import { splitMedia } from "@nshiab/journalism-media";
 
 const parts = await splitMedia("data/raw", "data/parts", {
-  video: { seconds: 60, overlap: 5 },
+  video: { seconds: 90 },
   pdf: { pages: 2 },
   text: { paragraphs: 3 },
   verbose: true,

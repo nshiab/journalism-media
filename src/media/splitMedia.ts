@@ -11,7 +11,7 @@ import {
 import { basename, dirname, extname, join, parse, relative, sep } from "node:path";
 import { z } from "zod";
 import mediaFiles, { fileInfo, type MediaFile } from "./helpers/mediaFiles.ts";
-import formatTranscription from "./helpers/formatTranscription.ts";
+import formatTranscription, { timestamp } from "./helpers/formatTranscription.ts";
 import clipWindows from "./helpers/clipWindows.ts";
 import transcribe, { partialTranscript, type Transcript } from "./helpers/transcribe.ts";
 import {
@@ -24,13 +24,9 @@ import {
 import createExtractor, { type Extractor, mapLimited } from "./helpers/extract.ts";
 import splitText from "./helpers/splitText.ts";
 
-const timing = z
-  .strictObject({
-    seconds: z.number().positive().default(30),
-    overlap: z.number().nonnegative().default(5),
-    tolerance: z.number().nonnegative().optional(),
-  })
-  .refine(({ seconds, overlap }) => overlap < seconds, "Overlap must be shorter than each clip.");
+const timing = z.strictObject({
+  seconds: z.number().positive().default(60),
+});
 
 const settings = z.strictObject({
   audio: timing.prefault({}),
@@ -87,6 +83,7 @@ const metadata = z.array(
     pageEnd: z.int().positive().nullable(),
     words: z.int().positive().nullable(),
     textContent: z.string().min(1).nullable(),
+    needsReview: z.boolean(),
     error: z.string().min(1).nullable(),
   }),
 );
@@ -109,12 +106,22 @@ function pageLabel(row: Rows[number]) {
     : `Pages ${row.pageStart}–${row.pageEnd}`;
 }
 
-function warnFailures(rows: Rows) {
+function warnResults(rows: Rows) {
   // One failed section can affect many clips. Report it once at its source time.
   const failures = new Set<string>();
+  const reviews: string[] = [];
   for (const row of rows) {
-    if (!row.error) continue;
+    if (!row.error && !row.needsReview) continue;
     const source = relative(process.cwd(), row.source);
+    if (row.needsReview && row.start !== null && row.end !== null) {
+      const clip = relative(process.cwd(), row.path);
+      const metadataPath = join(dirname(clip), "metadata.json");
+      const range = `${timestamp(row.start)}–${timestamp(Math.ceil(row.end))}`;
+      reviews.push(
+        `Play ${clip}\n  Source ${source} (${range})\n  Edit ${metadataPath} (index ${row.index})`,
+      );
+    }
+    if (!row.error) continue;
     const part =
       row.type === "pdf" || row.type === "image" ? relative(process.cwd(), row.path) : "";
     for (const error of row.error.split("\n")) {
@@ -125,6 +132,11 @@ function warnFailures(rows: Rows) {
     const count = failures.size;
     console.warn(
       `splitMedia completed with ${count} unresolved failure${count === 1 ? "" : "s"}.\n- ${[...failures].join("\n- ")}`,
+    );
+  }
+  if (reviews.length) {
+    console.warn(
+      `splitMedia found conflicting transcriptions. ${reviews.length} ${reviews.length === 1 ? "clip needs" : "clips need"} review.\n- ${reviews.join("\n- ")}\nCompare each clip with the listed row's textContent. If satisfied, change "needsReview" from true to false in that row to clear the warning.`,
     );
   }
 }
@@ -193,12 +205,15 @@ async function* segments(
     const speech = transcript?.units;
     // A few milliseconds of MP3 encoder padding can otherwise create an extra clip.
     const padding = type === "audio" && !wav ? 0.05 : 0;
-    for (const clip of clipWindows(first, last, options[type], speech, padding)) {
+    for (const clip of clipWindows(first, last, options[type].seconds, speech, padding)) {
       yield {
         start: clip.start,
         end: clip.end,
         duration: clip.duration,
         textContent: clip.transcript,
+        needsReview: transcript?.reviews.some(
+          ({ start, end }) => start < clip.end && end > clip.start,
+        ),
         error:
           transcript?.failures
             .filter(({ start, end }) => start < clip.end && end > clip.start)
@@ -262,7 +277,7 @@ function validPart(row: Rows[number]) {
       words === null
     );
   }
-  if (start !== null || end !== null || duration !== null) return false;
+  if (row.needsReview || start !== null || end !== null || duration !== null) return false;
   if (row.error && (row.type === "text" || row.textContent !== null)) return false;
   if (row.type === "pdf")
     return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
@@ -406,6 +421,7 @@ async function writeSource(
       pageEnd: part.pageEnd ?? null,
       words: part.words ?? null,
       textContent: part.textContent ?? null,
+      needsReview: part.needsReview ?? false,
       error: part.error ?? null,
     });
   }
@@ -476,7 +492,7 @@ async function writeSource(
  *
  * Each folder includes `metadata.json` with the returned rows and `metrics.json`
  * with the source's AI usage. Completed folders are reused by default.
- * Use a fresh folder if inputs, model settings or the metadata format change.
+ * Use a fresh folder if inputs, settings or the metadata format change.
  *
  * MP4 and MP3 playback can extend beyond the requested times to include complete
  * frames or audio packets. Only the primary video and audio tracks are kept.
@@ -485,14 +501,43 @@ async function writeSource(
  * To transcribe recordings, set `AI_TRANSCRIPTION_MODEL` or pass
  * `transcription.model`. Only the audio track is sent for MP4 files.
  *
- * Transcription adjusts cuts to favor sentence endings, pauses, then word or
- * segment endings. Overlapping clips can share text. When a cut falls inside
- * an Ollama segment, clip text assumes the words are evenly spaced.
- * Each transcribed recording gets one `textContent.md` with timestamps
- * from the original recording.
- * Audio over 15 minutes is transcribed in roughly ten-minute sections with
- * five seconds of overlap. With diarization enabled, speaker labels restart
- * in each section. Check quotes and speaker identities against the recording.
+ * Audio and video clips target 60 seconds. Each clip starts at the previous
+ * clip's end. Without transcription, cuts follow the target. With transcription,
+ * the library automatically looks up to 15 seconds before and after the target,
+ * capped at half the clip length. A sentence ending at 72 seconds can move
+ * the first cut there.
+ *
+ * Within that window, prefer a sentence ending, then a pause of at least
+ * 0.4 seconds, then a word or segment ending. If none is available, cut at
+ * the target. A short remainder within that window joins the last clip.
+ * Each word normally goes to the clip containing its midpoint. A midpoint
+ * exactly on a cut goes to the next clip. If overlapping timestamps would
+ * reverse the words, the library keeps them together in transcript order.
+ * For Ollama segments, it estimates word spacing within the recording.
+ * The last clip includes any remaining words, even if the provider rounded
+ * their timestamps past the end. Each transcribed recording gets one
+ * `textContent.md` with timestamps from the original recording.
+ *
+ * For audio longer than 15 minutes, the library sends roughly ten-minute
+ * sections to the transcription provider. Each internal boundary gets 15
+ * seconds of padding on each side. Within these 30 shared seconds the
+ * transcript switches from the earlier request to the later one only once.
+ * It prefers a pause shared by both requests, then a shared sentence
+ * ending, then matching words near the middle. A period alone cannot
+ * justify switching between conflicting readings. Without a shared pause
+ * between sentences, the library keeps one version of a disputed passage.
+ * This can omit words that appear in only one reading. With diarization
+ * enabled, speaker labels restart in each section. Check quotes and
+ * figures against the recording.
+ *
+ * If the requests disagree and the library cannot find a reliable cut,
+ * each clip overlapping the shared interval gets `needsReview: true`.
+ * Even with `verbose: false`, a warning lists the playable clip path,
+ * the source recording and time range, and the `metadata.json` path
+ * and row index. Play the clip and check the row's `textContent`.
+ * If satisfied, set `needsReview` to `false` in that row. Subsequent
+ * runs that reuse the folder warn only for clips still marked for review.
+ * A review flag alone never triggers a retry.
  *
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
@@ -523,7 +568,7 @@ async function writeSource(
  * import { splitMedia } from "@nshiab/journalism-media";
  *
  * const parts = await splitMedia("data/raw", "data/parts", {
- *   video: { seconds: 60, overlap: 5 },
+ *   video: { seconds: 90 },
  *   pdf: { pages: 2 },
  *   text: { paragraphs: 3 },
  *   verbose: true,
@@ -628,7 +673,9 @@ async function writeSource(
  * count. `textContent` contains the trimmed segment for TXT and MD files, plain
  * speech for transcribed clips or extracted Markdown for images and PDF parts.
  * It is `null` when no text is available. `error` contains a message for
- * incomplete AI results and is `null` otherwise.
+ * incomplete AI results and is `null` otherwise. `needsReview` is a boolean
+ * indicating an unresolved transcription join. A value of `false` does
+ * not guarantee transcription accuracy.
  * @category Media
  */
 export default async function splitMedia(
@@ -636,20 +683,12 @@ export default async function splitMedia(
   output: string,
   options: {
     video?: {
-      /** Target clip length. Defaults to 30 seconds. */
+      /** Target clip length. Defaults to 60 seconds. */
       seconds?: number;
-      /** Time shared with the next clip. Defaults to 5 seconds. */
-      overlap?: number;
-      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing. */
-      tolerance?: number;
     };
     audio?: {
-      /** Target clip length. Defaults to 30 seconds. */
+      /** Target clip length. Defaults to 60 seconds. */
       seconds?: number;
-      /** Time shared with the next clip. Defaults to 5 seconds. */
-      overlap?: number;
-      /** Maximum shift for speech boundaries. Defaults to 5 seconds, capped at `(seconds - overlap) / 2`. Use 0 for fixed timing. */
-      tolerance?: number;
     };
     pdf?: {
       /** Pages per part. Defaults to 1. */
@@ -853,6 +892,6 @@ export default async function splitMedia(
   if (config.metrics) {
     addSavedUsage(config.metrics, restoredUsage);
   }
-  warnFailures(results);
+  warnResults(results);
   return results;
 }

@@ -36,8 +36,33 @@ console.table(parts);
 Each row includes `textContent` with the text of the part, its transcription
 or extracted Markdown. It is `null` when no text is available.
 
+Audio and video clips target one minute. With transcription, the first cut
+can move between 45 and 75 seconds to keep a sentence together. If it falls
+at 72 seconds, the next clip starts there. On recordings longer than 15
+minutes, temporary transcription requests extend 15 seconds on each side
+of a section boundary. At 10:00, both requests include 9:45 through 10:15.
+The transcript switches from the first request to the second only once.
+It prefers a shared pause, then a shared sentence ending, then matching
+words near the middle. When the requests disagree, the library keeps
+one reading unless both report a pause between sentences. Speaker numbers
+restart in each section. The same number can refer to different people across sections.
+Check important quotes and figures against the recording. The final clips
+remain consecutive.
+
+If the library cannot reliably join conflicting transcriptions, it marks
+each affected clip with `needsReview: true`. Even with `verbose: false`,
+the warning lists the audio or video clip to play, the source recording
+and time range, and the `metadata.json` file and row `index` to edit.
+Compare the clip with that row's `textContent`. If satisfied, change
+`"needsReview": true` to `"needsReview": false` in that row. The next run
+reuses the saved rows and warns only about clips still marked for review.
+The flag alone never triggers another transcription request.
+
+PDF parts use consecutive page ranges, and TXT and Markdown parts target
+500 words without repeating passages.
+
 Each source gets its own folder. Completed folders are reused by default.
-Use a fresh folder if inputs, model settings or the metadata format change.
+Use a fresh folder if inputs, settings or the metadata format change.
 
 Splitting runs locally. For optional transcription or text extraction with
 Gemini or Ollama, also install [@nshiab/journalism-ai](https://github.com/nshiab/journalism-ai).

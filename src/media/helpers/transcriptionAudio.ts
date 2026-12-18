@@ -18,13 +18,13 @@ export default async function* transcriptionAudio(
   }
 
   const limitMinutes = 15;
-  const overlap = 5;
+  const paddingSeconds = 15;
   const count = duration <= limitMinutes * 60 ? 1 : Math.round(duration / (10 * 60));
   if (verboseName && count > 1) {
     const seconds = Math.ceil(duration);
     const length = `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
     console.log(
-      `${verboseName} — Audio duration ${length} exceeds ${limitMinutes} minutes. Preparing ${count} temporary sections with ${overlap}s overlap.`,
+      `${verboseName} — Audio duration ${length} exceeds ${limitMinutes} minutes. Preparing ${count} temporary sections with ${paddingSeconds}s of audio on each side of every boundary (${2 * paddingSeconds}s overlap).`,
     );
   }
   if (count === 1 && extname(source).toLowerCase() !== ".mp4") {
@@ -41,8 +41,8 @@ export default async function* transcriptionAudio(
   const packets = mp3 ? new media.EncodedPacketSink(audio) : null;
   const window = duration / count;
   for (let i = 0; i < count; i++) {
-    const start = i === 0 ? first : first + i * window - overlap / 2;
-    const end = i === count - 1 ? last : first + (i + 1) * window + overlap / 2;
+    const start = i === 0 ? first : first + i * window - paddingSeconds;
+    const end = i === count - 1 ? last : first + (i + 1) * window + paddingSeconds;
     const format = mp3
       ? new media.Mp3OutputFormat()
       : codec === "aac"

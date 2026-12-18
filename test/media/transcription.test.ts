@@ -16,8 +16,8 @@ afterEach(() => {
 test("Gemini receives only the MP4 audio and its words guide video cuts", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [
-    { word: "News", startOffset: "28s", endOffset: "30s" },
-    { word: "today.", startOffset: "30s", endOffset: "32s" },
+    { word: "News", startOffset: "58s", endOffset: "60s" },
+    { word: "today.", startOffset: "60s", endOffset: "72s" },
   ];
   const parts = [{ audioTranscription: { text: "News today.", words } }];
   const fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -48,7 +48,9 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
     },
   });
   expect(fetch).toHaveBeenCalledOnce();
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "News today." });
+  expect(rows[0]).toMatchObject({ start: 0, end: 72, textContent: "News today." });
+  expect(rows[1]).toMatchObject({ start: 72, textContent: null });
+  expect(rows.flatMap((row) => row.textContent ?? [])).toEqual(["News today."]);
   expect(rows.at(-1)?.textContent).toBeNull();
   expect(log).not.toHaveBeenCalled();
 });
@@ -96,15 +98,15 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     const segments =
       lengths.length === 1
         ? [
-            { text: "Opening.", start: 29, end: 32 },
+            { text: "Opening.", start: 74, end: 75 },
             { text: "Shared.", start: 599.9, end: 600.3 },
           ]
         : [
-            { text: "shared", start: 2.2, end: 2.6 },
-            { text: "Closing.", start: 595, end: 596 },
+            { text: "shared", start: 14.7, end: 15.1 },
+            { text: "Closing.", start: 607.5, end: 608.5 },
           ];
     const text = segments.map((s) => s.text).join(" ");
-    return Response.json({ task: "transcribe", duration: 602.5, text, segments });
+    return Response.json({ task: "transcribe", duration: 615, text, segments });
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -113,12 +115,12 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   const rows = await splitMedia("long.wav", "audio", options);
   const details = {
     model: "test-model",
-    durationSeconds: 602.5,
+    durationSeconds: 615,
     durationMs: numericValue,
     segmentCount: 2,
   };
   expect(log).toHaveBeenCalledWith(
-    "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 5s overlap.",
+    "long.wav — Audio duration 20m 00s exceeds 15 minutes. Preparing 2 temporary sections with 15s of audio on each side of every boundary (30s overlap).",
   );
   expect(log).toHaveBeenCalledWith("long.wav — Section 2 of 2 — Transcribed", {
     ...details,
@@ -129,7 +131,7 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
   expect(log).toHaveBeenCalledWith("Transcription complete. 3 Ollama requests, 0 cache hits.");
   expect(warn).not.toHaveBeenCalled();
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/Opening|Shared|Closing/);
-  expect(lengths).toEqual([602.5, 602.5, 602.5]);
+  expect(lengths).toEqual([615, 615, 615]);
   expect(metrics).toEqual({
     totalRequests: 3,
     totalCacheHits: 0,
@@ -142,9 +144,9 @@ test("Ollama uses overlapping WAV windows and merges their local timestamps", as
     totalCost: 0,
     totalUncachedCost: 0,
   });
-  expect(rows[0]).toMatchObject({ start: 0, end: 32, textContent: "Opening." });
+  expect(rows[0]).toMatchObject({ start: 0, end: 75, textContent: "Opening." });
   const shared = rows.filter((row) => row.textContent?.includes("Shared."));
-  expect(shared.length).toBeGreaterThan(0);
+  expect(shared).toHaveLength(1);
   for (const row of shared) {
     expect(row.textContent).toBe("Shared.");
     expect(row.start).toBeLessThanOrEqual(599.9);
@@ -228,7 +230,7 @@ test.each(["tone.mp3", "blue.mp4"])(
 
 test("checks for existing clips before sending audio and never transcribes twice for preflight", async () => {
   await mkdir("existing");
-  const word = { word: "Report.", startOffset: "25s", endOffset: "27s" };
+  const word = { word: "Report.", startOffset: "44s", endOffset: "45s" };
   const parts = [{ audioTranscription: { text: "Report.", words: [word] } }];
   const fetch = vi.fn(async () =>
     Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] }),
@@ -239,7 +241,8 @@ test("checks for existing clips before sending audio and never transcribes twice
   };
   const source = "test/data/media/tone.mp3";
   const rows = await splitMedia(source, "existing", options);
-  expect(rows[0]).toMatchObject({ end: 27, textContent: "Report." });
+  expect(rows[0]).toMatchObject({ end: 45, textContent: "Report." });
+  expect(rows[1]).toMatchObject({ start: 45, textContent: null });
   await expect(splitMedia(source, "existing", { ...options, skip: false })).rejects.toThrow(
     /already exists/,
   );
@@ -255,7 +258,7 @@ test("rejects conflicting provider settings before sending audio", async () => {
   ).rejects.toThrow(/only one provider/);
 });
 
-test("distinguishes one transcription request from five video clips and a text file", async () => {
+test("distinguishes one transcription request from two video clips and a text file", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const words = [{ word: "Private.", startOffset: "1s", endOffset: "2s" }];
   const parts = [{ audioTranscription: { text: "Private.", words } }];
@@ -302,12 +305,12 @@ test("distinguishes one transcription request from five video clips and a text f
     ],
     ["Transcription complete. 1 Gemini request, 0 cache hits."],
     ["[File 1 of 2] interview.mp4 — Splitting"],
-    ["[File 1 of 2] interview.mp4 — 5 clips created, 0 skipped"],
+    ["[File 1 of 2] interview.mp4 — 2 clips created, 0 skipped"],
     ["[File 2 of 2] notes.txt — Splitting"],
     ["[File 2 of 2] notes.txt — 1 output file created, 0 skipped"],
   ]);
   expect(log).toHaveBeenLastCalledWith(
-    expect.stringContaining("6 output files created, 0 skipped."),
+    expect.stringContaining("3 output files created, 0 skipped."),
   );
   const { totalCost, totalDurationMs } = metrics;
   expect(totalCost).toBeGreaterThan(0);
@@ -480,10 +483,12 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
         words: [{ word: text, startOffset: `${start}s`, endOffset: `${start + 1}s` }],
       },
     });
+    // After the first request, fifteen seconds of context precede the ten-minute mark.
+    const start = requested.length === 1 ? 3 : 15.5;
     const parts = [
-      turn("When?", 3, requested.length === 1 ? "spk:0" : "spk:1"),
-      turn("Yesterday.", 5, requested.length === 1 ? "spk:1" : "spk:0"),
-      turn("Thanks.", 7),
+      turn("When?", start, requested.length === 1 ? "spk:0" : "spk:1"),
+      turn("Yesterday.", start + 2, requested.length === 1 ? "spk:1" : "spk:0"),
+      turn("Thanks.", start + 4),
     ];
     return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
   });
@@ -494,11 +499,15 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
     vertex: false,
     cache: false,
   };
-  const audio = { seconds: 600, overlap: 0, tolerance: 0 };
+  const audio = { seconds: 600 };
   const rows = await splitMedia("long.wav", "hour", { transcription, audio });
   expect(requested).toEqual(Array(6).fill(true));
   expect(rows).toHaveLength(6);
-  expect(rows.every((row) => row.textContent === "When? Yesterday. Thanks.")).toBe(true);
+  // A natural cut can move past the start of the next transcription request.
+  expect(rows[0].end).toBe(601.5);
+  expect(rows.map((row) => row.textContent).join(" ")).toBe(
+    Array(6).fill("When? Yesterday. Thanks.").join(" "),
+  );
   const txt = await readFile("hour/long.wav/textContent.md", "utf8");
   const warning =
     "Speaker labels apply only to this section. The same label may refer to a different person in another section.";
@@ -524,35 +533,191 @@ test("one hour has six speaker warnings, independent speaker labels and continuo
   expect(plain).toContain("[00:50:00]");
 });
 
+function spokenText(markdown: string) {
+  // Read only the paragraphs following timestamp labels, excluding section notices.
+  return Array.from(markdown.matchAll(/^\*\*\[.+?\*\*\n\n(.+)$/gm), (match) => match[1]).join(" ");
+}
+
+test("conflicting readings warn until the affected clips are reviewed in metadata.json", async () => {
+  await longRecording(1200);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const word = (word: string, start: number) => ({
+    word,
+    startOffset: `${start}s`,
+    endOffset: `${start + 1}s`,
+  });
+  // The second request starts at 9:45. Each request misses a different word.
+  const sections = [
+    [word("We", 580), word("approved", 600), word("this", 605)],
+    [word("never", 9), word("approved", 15), word("deal.", 35)],
+  ];
+  const fetch = vi.fn(async () => {
+    const words = sections.shift();
+    const text = words?.map((item) => item.word).join(" ");
+    const parts = [{ audioTranscription: { text, words, speakerLabel: "spk:0" } }];
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const metrics = { totalFailures: 0, totalErrors: 0, totalRetries: 0 };
+  const run = () =>
+    splitMedia("long.wav", "merged", {
+      metrics,
+      transcription: {
+        provider: "gemini",
+        model: "test",
+        apiKey: "test",
+        vertex: false,
+        cache: false,
+      },
+    });
+  const rows = await run();
+  // Recovering "this" would require going back to section 1 after "never".
+  const expected = "We never approved deal.";
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
+  const txt = await readFile("merged/long.wav/textContent.md", "utf8");
+  expect(spokenText(txt)).toBe(expected);
+  expect(txt).toContain("**[00:10:00] Speaker 1**\n\napproved");
+  expect(txt).toContain("**[00:09:54] Speaker 1**\n\nnever");
+
+  const path = "merged/long.wav/metadata.json";
+  const flagged = rows.filter((row) => row.needsReview);
+  expect(flagged.map((row) => row.index)).toEqual([10, 11]);
+  expect(rows.every((row) => row.error === null)).toBe(true);
+  expect(metrics).toMatchObject({
+    totalRequests: 2,
+    totalFailures: 0,
+    totalErrors: 0,
+    totalRetries: 0,
+  });
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(rows);
+  expect(warn).toHaveBeenCalledOnce();
+  const message = String(warn.mock.calls[0][0]).replaceAll("\\", "/");
+  expect(message).toContain("merged/long.wav/metadata.json");
+  expect(message).toContain("Play merged/long.wav/long-010.wav");
+  expect(message).toContain("Play merged/long.wav/long-011.wav");
+  expect(message).toContain("Source long.wav (00:09:00");
+  expect(message).toContain("index 10");
+  expect(message).toContain("index 11");
+  expect(message).toContain("needsReview");
+  expect(message).toContain("false");
+  expect(message).not.toContain("approved");
+
+  warn.mockClear();
+  expect(await run()).toEqual(rows);
+  expect(warn).toHaveBeenCalledOnce();
+  expect(String(warn.mock.calls[0][0]).replaceAll("\\", "/")).toBe(message);
+
+  // Acknowledge the clips separately. Reusing the folder must not call Gemini.
+  for (const row of flagged) {
+    warn.mockClear();
+    row.needsReview = false;
+    await writeFile(path, JSON.stringify(rows));
+    expect(await run()).toEqual(rows);
+    if (row.index === 10) {
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).not.toContain("long-010.wav");
+      expect(warn.mock.calls[0][0]).toContain("long-011.wav");
+      expect(warn.mock.calls[0][0]).not.toContain("index 10");
+      expect(warn.mock.calls[0][0]).toContain("index 11");
+    } else expect(warn).not.toHaveBeenCalled();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("a correction stays with its speaker when Gemini writes the amount two ways", async () => {
+  await longRecording(1200);
+  const turn = (speakerLabel: string, text: string, start: number) => ({
+    audioTranscription: {
+      speakerLabel,
+      text,
+      words: text.split(" ").map((word, i) => ({
+        word,
+        startOffset: `${start + i / 4}s`,
+        endOffset: `${start + (i + 1) / 4}s`,
+      })),
+    },
+  });
+  const first = "The result was very, very close.";
+  const question = "Did the witness say 15 billion?";
+  const ending = "That is the end of the test.";
+  const answer = `${question} No, $1.5 million. ${ending}`;
+  // Both requests hear the pause before the question. The longer spelling
+  // of the amount used to pull just the correction back into section 1.
+  const sections = [
+    [
+      turn("spk:11", first, 596),
+      turn("spk:12", `${question} No, 1.5 million dollars. ${ending}`, 601),
+    ],
+    [turn("spk:1", first, 11), turn("spk:2", answer, 16)],
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const parts = sections.shift();
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] });
+  });
+  const rows = await splitMedia("long.wav", "correction", {
+    transcription: { model: "test", apiKey: "test", vertex: false, cache: false },
+  });
+  const txt = await readFile("correction/long.wav/textContent.md", "utf8");
+  expect(rows.every((row) => row.needsReview === false)).toBe(true);
+  expect(txt).toContain(`**[00:09:56] Speaker 1**\n\n${first}\n\n# Section 2 of 2`);
+  expect(txt).toContain(`**[00:10:01] Speaker 1**\n\n${answer}`);
+  expect(spokenText(txt)).toBe(`${first} ${answer}`);
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(spokenText(txt));
+});
+
+test("clips and Markdown use one complete reading of a disputed duration", async () => {
+  await longRecording(1200);
+  const vote = "The proposal was rejected by a vote of ten to one.";
+  // In the second request, 0 seconds corresponds to 9:45 in the recording.
+  const sections = [
+    [
+      { text: vote, start: 594, end: 598 },
+      { text: "Three hundred days.", start: 599.6, end: 600.4 },
+      { text: "The bridge cost $1.5 million.", start: 602, end: 604 },
+    ],
+    [
+      { text: vote, start: 10, end: 14 },
+      { text: "Four hundred months.", start: 14.6, end: 15.4 },
+      { text: "The bridge cost $15 billion.", start: 17, end: 19 },
+    ],
+  ];
+  vi.stubGlobal("fetch", async () => {
+    const segments = sections.shift();
+    const text = segments?.map((item) => item.text).join(" ");
+    return Response.json({ task: "transcribe", duration: 615, text, segments });
+  });
+  const rows = await splitMedia("long.wav", "vote", {
+    transcription: { provider: "ollama", model: "test", cache: false },
+  });
+  const transcript = rows.flatMap((row) => row.textContent ?? []).join(" ");
+  expect(transcript).toBe(`${vote} Three hundred days. The bridge cost $15 billion.`);
+  const txt = await readFile("vote/long.wav/textContent.md", "utf8");
+  expect(spokenText(txt)).toBe(transcript);
+});
+
 test("keeps both sides of a shared phrase across long Ollama segments", async () => {
   await longRecording(1200);
   const windows = [
     { text: "Today we heard details. One two three four", start: 590, end: 602.5 },
-    { text: "ONE, two three four—then more news.", start: 0, end: 12.5 },
+    { text: "ONE, two three four—then more news.", start: 12.5, end: 25 },
   ];
   vi.stubGlobal("fetch", async () => {
     const segment = windows.shift();
     return Response.json({
       task: "transcribe",
-      duration: 602.5,
+      duration: 615,
       text: segment?.text,
       segments: [segment],
     });
   });
   const rows = await splitMedia("long.wav", "output", {
-    audio: { overlap: 0, tolerance: 0 },
     transcription: { provider: "ollama", model: "test", cache: false },
   });
   const txt = await readFile("output/long.wav/textContent.md", "utf8");
-  expect(txt).toContain("Today we heard details. One two three four");
-  expect(txt).toContain("then more news.");
+  const expected = "Today we heard details. ONE, two three four—then more news.";
+  expect(spokenText(txt)).toBe(expected);
   expect(txt.match(/one/gi)).toHaveLength(1);
-  expect(
-    rows
-      .map((row) => row.textContent)
-      .filter(Boolean)
-      .join(" "),
-  ).toBe("Today we heard details. One two three four then more news.");
+  expect(rows.flatMap((row) => row.textContent ?? []).join(" ")).toBe(expected);
 });
 
 test("marks incomplete Ollama transcriptions and recovers even with a cached short response", async () => {
@@ -589,21 +754,25 @@ test("an empty Ollama section leaves other sections available for repair", async
     const text = replies.shift();
     return Response.json({
       task: "transcribe",
-      duration: fetch.mock.calls.length % 2 === 0 ? 605 : 602.5,
+      duration: fetch.mock.calls.length % 2 === 0 ? 630 : 615,
       text,
-      segments: text ? [{ text, start: 15, end: 16 }] : [],
+      segments: text ? [{ text, start: 27.5, end: 28.5 }] : [],
     });
   });
   vi.stubGlobal("fetch", fetch);
   const run = () =>
     splitMedia("long.wav", "empty-section", {
       transcription: { provider: "ollama", model: "test", cache: false },
-      audio: { seconds: 300, overlap: 0, tolerance: 0 },
+      audio: { seconds: 300 },
     });
   const rows = await run();
   expect(rows[0]).toMatchObject({ textContent: "Opening.", error: null });
   expect(rows[2].error).toMatch(/Section 2.*1 attempt/);
-  expect(rows[4].textContent).toBe("Closing.");
+  // The clip spans the missing section and the first sentence of the next one.
+  expect(rows[3]).toMatchObject({ end: 1213.5, textContent: "Closing." });
+  expect(rows[3].error).toMatch(/Section 2/);
+  // The failed request includes context through 1215 seconds.
+  expect(rows[4].error).toMatch(/Section 2/);
   expect(rows[5].error).toBeNull();
   expect(warn).toHaveBeenCalledOnce();
   // Simulate an interrupted publish. Preserve the saved sections without metadata.
