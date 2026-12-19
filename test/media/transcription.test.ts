@@ -48,8 +48,9 @@ test("Gemini receives only the MP4 audio and its words guide video cuts", async 
     },
   });
   expect(fetch).toHaveBeenCalledOnce();
-  expect(rows[0]).toMatchObject({ start: 0, end: 72, textContent: "News today." });
-  expect(rows[1]).toMatchObject({ start: 72, textContent: null });
+  expect(rows[0]).toMatchObject({ start: 0, end: 72, textContent: "News today.", words: 2 });
+  expect(rows[1]).toMatchObject({ start: 72, textContent: null, words: null });
+  expect(await splitMedia("test/data/media/blue.mp4", "video")).toEqual(rows);
   expect(rows.flatMap((row) => row.textContent ?? [])).toEqual(["News today."]);
   expect(rows.at(-1)?.textContent).toBeNull();
   expect(log).not.toHaveBeenCalled();
@@ -741,7 +742,7 @@ test("marks incomplete Ollama transcriptions and recovers even with a cached sho
   expect(warn).toHaveBeenCalledOnce();
   duration = 123;
   const recovered = await run();
-  expect(recovered[0]).toMatchObject({ error: null, textContent: "Hello." });
+  expect(recovered[0]).toMatchObject({ error: null, textContent: "Hello.", words: 1 });
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(warn).toHaveBeenCalledOnce();
 });
@@ -769,7 +770,7 @@ test("an empty Ollama section leaves other sections available for repair", async
   expect(rows[0]).toMatchObject({ textContent: "Opening.", error: null });
   expect(rows[2].error).toMatch(/Section 2.*1 attempt/);
   // The clip spans the missing section and the first sentence of the next one.
-  expect(rows[3]).toMatchObject({ end: 1213.5, textContent: "Closing." });
+  expect(rows[3]).toMatchObject({ end: 1213.5, textContent: "Closing.", words: 1 });
   expect(rows[3].error).toMatch(/Section 2/);
   // The failed request includes context through 1215 seconds.
   expect(rows[4].error).toMatch(/Section 2/);

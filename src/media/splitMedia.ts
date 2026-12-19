@@ -28,24 +28,26 @@ const timing = z.strictObject({
   seconds: z.number().positive().default(60),
 });
 
+const textSettings = z
+  .union([
+    z.strictObject({ paragraphs: z.int().positive() }),
+    z
+      .strictObject({
+        words: z.int().positive().default(500),
+        tolerance: z.int().nonnegative().optional(),
+      })
+      .refine(
+        ({ words, tolerance }) => tolerance === undefined || tolerance < words,
+        "Tolerance must be smaller than the word target.",
+      ),
+  ])
+  .prefault({});
+
 const settings = z.strictObject({
   audio: timing.prefault({}),
   video: timing.prefault({}),
-  pdf: z.strictObject({ pages: z.int().positive().default(1) }).prefault({}),
-  text: z
-    .union([
-      z.strictObject({ paragraphs: z.int().positive() }),
-      z
-        .strictObject({
-          words: z.int().positive().default(500),
-          tolerance: z.int().nonnegative().optional(),
-        })
-        .refine(
-          ({ words, tolerance }) => tolerance === undefined || tolerance < words,
-          "Tolerance must be smaller than the word target.",
-        ),
-    ])
-    .prefault({}),
+  pdf: z.strictObject({ pages: z.int().positive().default(1), text: textSettings }).prefault({}),
+  text: textSettings,
   transcription: z
     .union([z.boolean(), transcriptionOptions])
     .default(false)
@@ -76,6 +78,7 @@ const metadata = z.array(
     path: z.string(),
     type: z.enum(["audio", "video", "text", "pdf", "image"]),
     index: z.int().positive(),
+    passageIndex: z.int().positive().nullable(),
     start: z.number().nonnegative().nullable(),
     end: z.number().positive().nullable(),
     duration: z.number().positive().nullable(),
@@ -267,24 +270,22 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
 
 function validPart(row: Rows[number]) {
   const { start, end, duration, pageStart, pageEnd, words } = row;
+  if ((words === null) !== (row.textContent === null)) return false;
+  if (row.type !== "pdf" && row.passageIndex !== null) return false;
   if (row.type === "audio" || row.type === "video") {
     return (
       start !== null &&
       end !== null &&
       duration === end - start &&
       pageStart === null &&
-      pageEnd === null &&
-      words === null
+      pageEnd === null
     );
   }
   if (row.needsReview || start !== null || end !== null || duration !== null) return false;
   if (row.error && (row.type === "text" || row.textContent !== null)) return false;
-  if (row.type === "pdf")
-    return pageStart !== null && pageEnd !== null && pageEnd >= pageStart && words === null;
+  if (row.type === "pdf") return pageStart !== null && pageEnd !== null && pageEnd >= pageStart;
   return (
-    pageStart === null &&
-    pageEnd === null &&
-    (row.type === "image" ? words === null : words !== null && row.textContent !== null)
+    pageStart === null && pageEnd === null && (row.type === "image" || row.textContent !== null)
   );
 }
 
@@ -346,23 +347,50 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
       throw new Error(`Cannot overwrite files in ${directory} without metadata or metrics.`);
     return repair("metadata.json", usedAI);
   }
-  const rows = metadata.parse(JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")));
-  if (recording && !rows.length) throw new Error(`Empty recording metadata for ${file.name}.`);
-  if ((file.type === "image" && rows.length !== 1) || (file.type === "pdf" && !rows.length))
+  const savedRows = metadata.parse(
+    JSON.parse(await readFile(join(directory, "metadata.json"), "utf8")),
+  );
+  if (recording && !savedRows.length) throw new Error(`Empty recording metadata for ${file.name}.`);
+  if (
+    (file.type === "image" && savedRows.length !== 1) ||
+    (file.type === "pdf" && !savedRows.length)
+  )
     throw new Error(`Invalid document metadata for ${file.name}.`);
-  for (const [i, row] of rows.entries()) {
-    const expected = join(directory, partName(file, i + 1));
+
+  // Validate every passage, but count physical parts and rejoin text only for repairs.
+  const failed = savedRows.some((row) => row.error !== null);
+  const rows: Rows = [];
+  for (const [i, row] of savedRows.entries()) {
+    const previous = savedRows[i - 1];
+    const continuation = file.type === "pdf" && previous?.index === row.index;
+    const index = continuation ? rows.length : rows.length + 1;
     if (
       row.source !== file.source ||
-      row.path !== expected ||
-      row.index !== i + 1 ||
+      row.path !== join(directory, partName(file, index)) ||
+      row.index !== index ||
       row.type !== file.type ||
-      (file.type === "pdf" && row.pageStart !== (rows[i - 1]?.pageEnd ?? 0) + 1) ||
       !validPart(row)
     )
       throw new Error(`Metadata does not match ${file.name}. Use a fresh output directory.`);
+    if (continuation) {
+      if (
+        row.passageIndex !== (previous.passageIndex ?? 0) + 1 ||
+        row.pageStart !== previous.pageStart ||
+        row.pageEnd !== previous.pageEnd ||
+        !previous.textContent ||
+        !row.textContent
+      )
+        throw new Error(`Invalid passage metadata for ${file.name}.`);
+      if (failed) rows[index - 1].textContent += row.textContent;
+      continue;
+    }
+    if (
+      file.type === "pdf" &&
+      (row.passageIndex !== 1 || row.pageStart !== (previous?.pageEnd ?? 0) + 1)
+    )
+      throw new Error(`Invalid page metadata for ${file.name}.`);
+    rows.push(failed && file.type === "pdf" ? { ...row } : row);
   }
-  const failed = rows.some((row) => row.error !== null);
   const generated =
     usedAI || failed || (Boolean(option) && rows.some((row) => row.textContent !== null));
   if (failed && option && config[option]) {
@@ -381,7 +409,7 @@ async function restore(file: MediaFile, directory: string, config: z.output<type
   }
   if (generated && !hasMarkdown) return repair(textContentFile, true);
   if (partCount !== rows.length) throw new Error(`Incomplete metadata for ${file.name}.`);
-  return { rows, usage };
+  return { rows: savedRows, usage };
 }
 
 // Publish each source folder only after all parts and metadata are complete.
@@ -395,7 +423,7 @@ async function writeSource(
 ) {
   const directory = await outputFolder(root, file, true);
   await using temporary = await mkdtempDisposable(join(dirname(directory), ".parts-"));
-  const rows: Rows = [];
+  let rows: Rows = [];
   for await (const part of segments(file, config, transcript)) {
     const index = rows.length + 1;
     const filename = partName(file, index);
@@ -414,6 +442,7 @@ async function writeSource(
       path: join(directory, filename),
       type: file.type,
       index,
+      passageIndex: file.type === "pdf" ? 1 : null,
       start: part.start ?? null,
       end: part.end ?? null,
       duration: part.duration ?? null,
@@ -463,6 +492,22 @@ async function writeSource(
     });
     const content = blocks.join("\n\n");
     await writeFile(join(temporary.path, textContentFile), content ? content + "\n" : "");
+    if (type === "pdf") {
+      rows = rows.flatMap((row) => {
+        if (!row.textContent) return [row];
+        const passages = splitText(row.textContent, { ...config.pdf.text, preserveMarkdown: true });
+        return passages.map(({ text, words }, i) => ({
+          ...row,
+          passageIndex: i + 1,
+          textContent: text,
+          words,
+        }));
+      });
+    }
+  }
+  // Text and PDF passages already have counts from splitText.
+  for (const row of rows) {
+    row.words ??= row.textContent?.match(/\S+/g)?.length ?? null;
   }
   await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
@@ -486,7 +531,8 @@ async function writeSource(
 }
 
 /**
- * Splits local video, audio, PDFs and text, copies images and returns one row per part.
+ * Splits local video, audio, PDFs and text, copies images and returns one row
+ * per part or extracted PDF passage.
  * For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
  * `parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
  *
@@ -542,6 +588,13 @@ async function writeSource(
  * Extraction sends each image or PDF part to a model to read visible text
  * and tables as Markdown. Each source gets one `textContent.md` with page
  * headings for PDFs. Check quotations and figures against the original.
+ *
+ * Each PDF part's Markdown is split locally into passages without overlap or
+ * extra model requests. Passages keep the part's path, index and page range.
+ * A passage can span pages in a multi-page part. Keep one page per part for
+ * exact page references. Markdown pipe tables stay together even when long.
+ * Joining a part's passages with an empty string restores its Markdown.
+ * A blank, failed or unextracted part yields one row with null text and word count.
  *
  * Both operations retry timeouts, rate limits and temporary service errors
  * twice by default. Each retry holds its concurrency slot and waits for
@@ -607,6 +660,7 @@ async function writeSource(
  *
  * // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
  * const pages = await splitMedia("report.pdf", "parts", {
+ *   pdf: { pages: 1, text: { words: 500 } },
  *   extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
  * });
  * console.table(pages.filter((page) => page.error));
@@ -619,6 +673,9 @@ async function writeSource(
  * @param options.audio - Audio clip settings in seconds.
  * @param options.video - Video clip settings in seconds.
  * @param options.pdf - Set `pages` to the number of pages per part (default 1).
+ * When extraction is enabled, `pdf.text` uses the same options and defaults as
+ * `options.text` independently for each part. For example, set
+ * `pdf.text` to `{ paragraphs: 2 }` for two paragraphs per passage.
  * @param options.text - `words` defaults to 500 per part. `tolerance` is a
  * word count and defaults to 20% of the target, rounded down. Cuts favor
  * blank lines, then sentence endings. Use `{ paragraphs: 3 }` instead to group
@@ -667,11 +724,14 @@ async function writeSource(
  * can still incur charges that the provider does not report in the totals.
  * @param options.verbose - Log progress, retry attempts, delays and part counts without
  * generated text or credentials. Defaults to `false`.
- * @returns Rows sorted by source path, then part number. Each has absolute
+ * @returns Rows sorted by source path, part number and passage. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
- * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
- * count. `textContent` contains the trimmed segment for TXT and MD files, plain
- * speech for transcribed clips or extracted Markdown for images and PDF parts.
+ * and `duration` in seconds, and inclusive `pageStart` and `pageEnd`.
+ * For every media type, `words` counts non-whitespace runs in `textContent`
+ * and is null when `textContent` is null. `passageIndex` starts at
+ * 1 for each PDF part and is null for other media. `textContent` contains the
+ * trimmed segment for TXT and MD files, plain speech for transcribed clips
+ * or extracted Markdown for images and PDF passages.
  * It is `null` when no text is available. `error` contains a message for
  * incomplete AI results and is `null` otherwise. `needsReview` is a boolean
  * indicating an unresolved transcription join. A value of `false` does
@@ -693,6 +753,10 @@ export default async function splitMedia(
     pdf?: {
       /** Pages per part. Defaults to 1. */
       pages?: number;
+      /** Split extracted Markdown within each part. Defaults to a 500-word target. */
+      text?:
+        | { words?: number; tolerance?: number; paragraphs?: never }
+        | { paragraphs: number; words?: never; tolerance?: never };
     };
     text?:
       | { words?: number; tolerance?: number; paragraphs?: never }
@@ -800,9 +864,10 @@ export default async function splitMedia(
         console.log(`${file.name} — Missing metrics.json. Original usage is unavailable.`);
       }
       restored.set(file.source, rows);
+      const parts = rows.at(-1)?.index ?? 0;
       if (config.verbose)
         console.log(
-          `Skipped ${file.name} — output folder already exists. Loaded ${rows.length} ${rows.length === 1 ? "part" : "parts"} from metadata.json.`,
+          `Skipped ${file.name} — output folder already exists. Loaded ${parts} ${parts === 1 ? "part" : "parts"} from metadata.json.`,
         );
     }
   }
@@ -839,6 +904,7 @@ export default async function splitMedia(
 
   const results: Rows = [];
   let skipped = 0;
+  let createdFiles = 0;
   async function processSource(file: MediaFile, position: number) {
     const label = `[File ${position + 1} of ${files.length}] ${file.name}`;
     const saved = restored.get(file.source);
@@ -856,12 +922,14 @@ export default async function splitMedia(
       ));
     transcripts.delete(file.source);
 
-    if (saved) skipped += rows.length;
+    const parts = rows.at(-1)?.index ?? 0;
+    if (saved) skipped += parts;
+    else createdFiles += parts;
     if (config.verbose) {
       const unit = file.type === "video" || file.type === "audio" ? "clip" : "output file";
-      const count = saved ? 0 : rows.length;
+      const count = saved ? 0 : parts;
       console.log(
-        `${label} — ${count} ${unit}${count === 1 ? "" : "s"} created, ${saved?.length ?? 0} skipped`,
+        `${label} — ${count} ${unit}${count === 1 ? "" : "s"} created, ${saved ? parts : 0} skipped`,
       );
     }
     return rows;
@@ -883,9 +951,8 @@ export default async function splitMedia(
   }
   if (config.verbose) {
     const seconds = ((performance.now() - started) / 1000).toFixed(2);
-    const count = results.length - skipped;
     console.log(
-      `Finished in ${seconds}s. ${count} output file${count === 1 ? "" : "s"} created, ${skipped} skipped.`,
+      `Finished in ${seconds}s. ${createdFiles} output file${createdFiles === 1 ? "" : "s"} created, ${skipped} skipped.`,
     );
   }
   // A failed batch can be retried without counting saved usage a second time.

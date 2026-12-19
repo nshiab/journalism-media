@@ -264,7 +264,7 @@ test("preserves successful and blank pages and retries only failed pages without
   expect(await readFile(rows[0].path, "utf8")).toBe("locally annotated copy");
   expect(repaired).toEqual([
     rows[0],
-    { ...rows[1], textContent: "Recovered", error: null },
+    { ...rows[1], textContent: "Recovered", words: 1, error: null },
     rows[2],
   ]);
   expect(repair).toMatchObject({
@@ -411,9 +411,18 @@ test("a mixed batch shares one textContent column and combines AI usage", async 
     extraction: true,
     metrics,
   });
-  expect(rows.find((row) => row.type === "image")?.textContent).toBe("Printed sign");
-  expect(rows.find((row) => row.type === "audio")?.textContent).toBe("Hello.");
-  expect(rows.find((row) => row.type === "text")?.textContent).toBe("Text file");
+  expect(rows.find((row) => row.type === "image")).toMatchObject({
+    textContent: "Printed sign",
+    words: 2,
+  });
+  expect(rows.find((row) => row.type === "audio")).toMatchObject({
+    textContent: "Hello.",
+    words: 1,
+  });
+  expect(rows.find((row) => row.type === "text")).toMatchObject({
+    textContent: "Text file",
+    words: 2,
+  });
   for (const row of rows) {
     expect(row).not.toHaveProperty("text");
     expect(row).not.toHaveProperty("transcription");
@@ -466,10 +475,11 @@ test("restored and newly extracted rows have the same columns for SDA", async ()
   await writeFile("sources/a.txt", "notes");
   await splitMedia("sources", "parts");
   await writeFile("sources/b.png", "image");
-  fetch.mockResolvedValueOnce(reply({ text: "A quotation" }));
+  fetch.mockResolvedValueOnce(reply({ text: "A\tquotation\n\nfrom  2025." }));
   const rows = await splitMedia("sources", "parts", { extraction: gemini });
   expect(Object.keys(rows[0])).toEqual(Object.keys(rows[1]));
-  expect(rows.map((row) => row.textContent)).toEqual(["notes", "A quotation"]);
+  expect(rows.map((row) => row.textContent)).toEqual(["notes", "A\tquotation\n\nfrom  2025."]);
+  expect(rows.map((row) => row.words)).toEqual([1, 4]);
   expect(await splitMedia("sources", "parts")).toEqual(rows);
 });
 

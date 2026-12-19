@@ -34,7 +34,9 @@ console.table(parts);
 ```
 
 Each row includes `textContent` with the text of the part, its transcription
-or extracted Markdown. It is `null` when no text is available.
+or extracted Markdown. For every media type, `words` counts groups of
+characters separated by whitespace in `textContent`. Both fields are `null`
+when no text is available.
 
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
@@ -95,6 +97,38 @@ Set `retry: 0` to disable automatic retries within a run.
 To start a data project with folders, configuration and documentation for AI
 agents, run `npx @nshiab/setup-data-project`.
 
+## Split PDF pages and text
+
+`pdf.pages` sets the number of pages per PDF file. With extraction enabled,
+`pdf.text` splits each file's Markdown into passages locally. The defaults
+are one page per file and a target of 500 words per passage.
+
+```ts
+import { splitMedia } from "@nshiab/journalism-media";
+
+// Configure your extraction provider and model before running.
+const passages = await splitMedia("report.pdf", "parts", {
+  extraction: true,
+  pdf: { pages: 1, text: { words: 500 } },
+});
+console.table(passages.filter((passage) => passage.textContent));
+```
+
+As with plain text, cuts favor paragraph breaks within 20% of the word
+target, then sentence endings. Set `pdf.text.tolerance` in words to adjust
+this range, or set `pdf.text` to `{ paragraphs: 2 }` to group whole paragraphs.
+Passages never overlap. Markdown pipe tables stay together even if long.
+
+Each PDF part gets one extraction, regardless of passage count. With
+`pdf.pages` set to 2, passages can cross a page boundary and share the full page
+range. Keep one page per part for precise citations.
+
+Each passage has a row in the result and in `metadata.json`. The file's
+`path` and `index` stay the same and `passageIndex` starts at 1 in each
+file. Joining a part's `textContent` values with `""` restores its Markdown.
+Blank and failed parts each produce a row with null `textContent`.
+Check `error` for failures.
+
 ## Documentation
 
 - [splitMedia options and examples](https://nshiab.github.io/journalism-media/functions/splitMedia.html)
@@ -113,9 +147,10 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:681](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L681)
+Defined in: [splitMedia.ts:741](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L741)
 
-Splits local video, audio, PDFs and text, copies images and returns one row per part.
+Splits local video, audio, PDFs and text, copies images and returns one row
+per part or extracted PDF passage.
 For example, `splitMedia("raw", "parts")` splits `raw/may/interview.mp3` into
 `parts/may/interview.mp3/interview-001.mp3`, `interview-002.mp3` and so on.
 
@@ -171,6 +206,13 @@ A review flag alone never triggers a retry.
 Extraction sends each image or PDF part to a model to read visible text
 and tables as Markdown. Each source gets one `textContent.md` with page
 headings for PDFs. Check quotations and figures against the original.
+
+Each PDF part's Markdown is split locally into passages without overlap or
+extra model requests. Passages keep the part's path, index and page range.
+A passage can span pages in a multi-page part. Keep one page per part for
+exact page references. Markdown pipe tables stay together even when long.
+Joining a part's passages with an empty string restores its Markdown.
+A blank, failed or unextracted part yields one row with null text and word count.
 
 Both operations retry timeouts, rate limits and temporary service errors
 twice by default. Each retry holds its concurrency slot and waits for
@@ -313,15 +355,24 @@ Estimated cost in USD of successful fresh requests only.
 
 ###### pdf?
 
-\{ `pages?`: `number`; \}
+\{ `pages?`: `number`; `text?`: \{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}; \}
 
 Set `pages` to the number of pages per part (default 1).
+When extraction is enabled, `pdf.text` uses the same options and defaults as
+`options.text` independently for each part. For example, set
+`pdf.text` to `{ paragraphs: 2 }` for two paragraphs per passage.
 
 ###### pdf.pages?
 
 `number`
 
 Pages per part. Defaults to 1.
+
+###### pdf.text?
+
+\{ `paragraphs?`: `undefined`; `tolerance?`: `number`; `words?`: `number`; \} \| \{ `paragraphs`: `number`; `tolerance?`: `undefined`; `words?`: `undefined`; \}
+
+Split extracted Markdown within each part. Defaults to a 500-word target.
 
 ###### skip?
 
@@ -388,11 +439,14 @@ Target clip length. Defaults to 60 seconds.
 
 `Promise`\<`object`[]\>
 
-Rows sorted by source path, then part number. Each has absolute
+Rows sorted by source path, part number and passage. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
-and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count. `textContent` contains the trimmed segment for TXT and MD files, plain
-speech for transcribed clips or extracted Markdown for images and PDF parts.
+and `duration` in seconds, and inclusive `pageStart` and `pageEnd`.
+For every media type, `words` counts non-whitespace runs in `textContent`
+and is null when `textContent` is null. `passageIndex` starts at
+1 for each PDF part and is null for other media. `textContent` contains the
+trimmed segment for TXT and MD files, plain speech for transcribed clips
+or extracted Markdown for images and PDF passages.
 It is `null` when no text is available. `error` contains a message for
 incomplete AI results and is `null` otherwise. `needsReview` is a boolean
 indicating an unresolved transcription join. A value of `false` does
@@ -440,6 +494,7 @@ import { splitMedia } from "@nshiab/journalism-media";
 
 // Set AI_EXTRACTION_MODEL, AI_PROJECT and AI_LOCATION for Vertex AI.
 const pages = await splitMedia("report.pdf", "parts", {
+  pdf: { pages: 1, text: { words: 500 } },
   extraction: { provider: "gemini", vertex: true, concurrency: 3, retry: 2 },
 });
 console.table(pages.filter((page) => page.error));
