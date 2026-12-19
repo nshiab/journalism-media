@@ -34,7 +34,9 @@ console.table(parts);
 ```
 
 Each row includes `textContent` with the text of the part, its transcription
-or extracted Markdown. It is `null` when no text is available.
+or extracted Markdown. For every media type, `words` counts groups of
+characters separated by whitespace in `textContent`. Both fields are `null`
+when no text is available.
 
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
@@ -145,7 +147,7 @@ for development commands.
 
 > **splitMedia**(`source`, `output`, `options?`): `Promise`\<`object`[]\>
 
-Defined in: [splitMedia.ts:744](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L744)
+Defined in: [splitMedia.ts:741](https://github.com/nshiab/journalism-media/blob/v0.1.2/src/media/splitMedia.ts#L741)
 
 Splits local video, audio, PDFs and text, copies images and returns one row
 per part or extracted PDF passage.
@@ -439,8 +441,9 @@ Target clip length. Defaults to 60 seconds.
 
 Rows sorted by source path, part number and passage. Each has absolute
 `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
-and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
-count for text parts and extracted PDF passages. `passageIndex` starts at
+and `duration` in seconds, and inclusive `pageStart` and `pageEnd`.
+For every media type, `words` counts non-whitespace runs in `textContent`
+and is null when `textContent` is null. `passageIndex` starts at
 1 for each PDF part and is null for other media. `textContent` contains the
 trimmed segment for TXT and MD files, plain speech for transcribed clips
 or extracted Markdown for images and PDF passages.

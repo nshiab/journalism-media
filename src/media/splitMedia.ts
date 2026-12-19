@@ -270,6 +270,7 @@ async function outputFolder(root: string, file: MediaFile, createParents: boolea
 
 function validPart(row: Rows[number]) {
   const { start, end, duration, pageStart, pageEnd, words } = row;
+  if ((words === null) !== (row.textContent === null)) return false;
   if (row.type !== "pdf" && row.passageIndex !== null) return false;
   if (row.type === "audio" || row.type === "video") {
     return (
@@ -277,23 +278,14 @@ function validPart(row: Rows[number]) {
       end !== null &&
       duration === end - start &&
       pageStart === null &&
-      pageEnd === null &&
-      words === null
+      pageEnd === null
     );
   }
   if (row.needsReview || start !== null || end !== null || duration !== null) return false;
   if (row.error && (row.type === "text" || row.textContent !== null)) return false;
-  if (row.type === "pdf")
-    return (
-      pageStart !== null &&
-      pageEnd !== null &&
-      pageEnd >= pageStart &&
-      (words === null) === (row.textContent === null)
-    );
+  if (row.type === "pdf") return pageStart !== null && pageEnd !== null && pageEnd >= pageStart;
   return (
-    pageStart === null &&
-    pageEnd === null &&
-    (row.type === "image" ? words === null : words !== null && row.textContent !== null)
+    pageStart === null && pageEnd === null && (row.type === "image" || row.textContent !== null)
   );
 }
 
@@ -513,6 +505,10 @@ async function writeSource(
       });
     }
   }
+  // Text and PDF passages already have counts from splitText.
+  for (const row of rows) {
+    row.words ??= row.textContent?.match(/\S+/g)?.length ?? null;
+  }
   await writeFile(join(temporary.path, "metrics.json"), JSON.stringify(usage, null, 2) + "\n");
   await writeFile(join(temporary.path, "metadata.json"), JSON.stringify(rows, null, 2) + "\n");
   const previous = repair?.outputs;
@@ -730,8 +726,9 @@ async function writeSource(
  * generated text or credentials. Defaults to `false`.
  * @returns Rows sorted by source path, part number and passage. Each has absolute
  * `source` and `path`, `type`, a one-based `index`, requested `start`, `end`
- * and `duration` in seconds, inclusive `pageStart` and `pageEnd`, and a `words`
- * count for text parts and extracted PDF passages. `passageIndex` starts at
+ * and `duration` in seconds, and inclusive `pageStart` and `pageEnd`.
+ * For every media type, `words` counts non-whitespace runs in `textContent`
+ * and is null when `textContent` is null. `passageIndex` starts at
  * 1 for each PDF part and is null for other media. `textContent` contains the
  * trimmed segment for TXT and MD files, plain speech for transcribed clips
  * or extracted Markdown for images and PDF passages.

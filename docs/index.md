@@ -34,7 +34,9 @@ console.table(parts);
 ```
 
 Each row includes `textContent` with the text of the part, its transcription
-or extracted Markdown. It is `null` when no text is available.
+or extracted Markdown. For every media type, `words` counts groups of
+characters separated by whitespace in `textContent`. Both fields are `null`
+when no text is available.
 
 Audio and video clips target one minute. With transcription, the first cut
 can move between 45 and 75 seconds to keep a sentence together. If it falls
